@@ -1,128 +1,80 @@
 # Gremlins WarOps - Product Requirements Document
 
 ## Original Problem Statement
-Build a dark-theme tactical web platform for organizing and running Airsoft tactical field games in real time. Features include player registration, team management, scheduled games, live objectives on map, admin command dashboard with real-time player tracking, mission assignment, scoring, and dynamic game events. Mobile-first design.
+Build a dark-theme tactical web platform for organizing and running Airsoft tactical field games in real time.
 
 ## Architecture
 
 ### Tech Stack
-- **Frontend**: React 19 + Tailwind CSS + Leaflet (react-leaflet) + Phosphor Icons + Framer Motion
+- **Frontend**: React 19 + Tailwind CSS + Leaflet (react-leaflet) + Phosphor Icons + Framer Motion + Recharts
 - **Backend**: FastAPI + Motor (async MongoDB driver) + PyJWT + bcrypt
 - **Database**: MongoDB
 - **Real-time**: Polling-based (3-second intervals)
-- **Maps**: Leaflet with CartoDB Dark Matter tiles
+- **Maps**: Leaflet with multiple tile layers (CartoDB Dark, Satellite, Street)
 
 ### User Personas
 1. **Player**: Registers, joins teams, participates in games, uses perks and support calls
-2. **Team Leader**: Manages team members, communicates with team
-3. **Admin (Game Master)**: Creates games, controls battlefield, assigns missions, manages scoring
-
-## Core Requirements (Static)
-
-### Authentication
-- JWT-based authentication
-- Player registration with callsign
-- Role-based access control (player, team_leader, admin)
-
-### Team Management
-- Create/join/leave teams
-- Team tags (3-5 chars)
-- Team member listing
-
-### Game System
-- Game types: CTF, Domination, Attack/Defend, Sector Control, Custom
-- Game lifecycle: scheduled → active → paused → ended
-- Factions: Alpha (blue) and Bravo (red)
-- Scoring system with configurable rules
-
-### Map System
-- Leaflet with dark tiles (CartoDB Dark Matter)
-- POI markers (objectives, flags, respawns, supply drops)
-- Zone polygons with faction colors
-- Player position tracking (GPS)
-
-### Perk System
-- Med Kit, Artillery Strike, EMP Strike, Recon Drone, Ammo Supply
-- Cooldowns and limited uses per game
-
-### Support System
-- Call Medic, Call Artillery, Call Ammo
-- Location-based requests visible to team/admin
+2. **Team Leader**: Manages team, can send team broadcasts
+3. **Admin (Game Master)**: Creates games, controls battlefield, sends global broadcasts
 
 ## What's Been Implemented (Jan 2026)
 
-### Backend (100%)
-- ✅ User registration/login with JWT
+### Phase 1 - MVP (Complete)
+- ✅ JWT authentication with role-based access
 - ✅ Team CRUD operations
 - ✅ Game CRUD with full lifecycle
 - ✅ POI and Zone management
 - ✅ Mission system
-- ✅ Perk activation with cooldowns
+- ✅ Perk system (Med Kit, Artillery, EMP, Recon, Ammo)
 - ✅ Support request system
-- ✅ Player location updates
-- ✅ Game state polling endpoints
-- ✅ Admin state endpoint (sees all players)
-- ✅ Broadcast system
-- ✅ Supply drop spawning
-- ✅ Analytics endpoints
+- ✅ GPS player location tracking
+- ✅ Analytics dashboard
 
-### Frontend (100%)
-- ✅ Login/Register page with tactical theme
-- ✅ Dashboard with stats and operations list
-- ✅ Games list with filters
-- ✅ Game detail page with Leaflet map preview
-- ✅ Active game page with full HUD
-  - Real-time map with player markers
-  - Faction status display
-  - Score overlay
-  - Perk system modal
-  - Support request modal
-  - Broadcast notifications
-- ✅ Teams list and detail pages
-- ✅ Team creation page
-- ✅ Profile page with stats
-- ✅ Admin dashboard
-- ✅ Admin command center with live map
-- ✅ Analytics page with Recharts
+### Phase 2 - New Features (Complete)
+- ✅ **Zone Drawing Tool**: Admin can draw polygon zones on map by clicking points
+- ✅ **Player Respawn Tracking**: 
+  - "I'M HIT" button for players to report elimination
+  - Full-screen respawn overlay with countdown timer
+  - Server-side respawn time validation
+- ✅ **Map Layer Toggle**: Switch between Tactical/Satellite/Street views
+- ✅ **Broadcast System Enhancement**:
+  - Global broadcasts (GM only)
+  - Team-only broadcasts (Team Leaders to their faction)
+  - Faction filter in broadcast UI
+- ✅ **Sector Control Game Type**:
+  - Map divided into sectors with progressive capture
+  - Base points per sector per minute
+  - Multiplier system for deeper captures
+  - Automatic sector scoring calculation
 
-### Design
-- ✅ Dark tactical/military HUD theme
-- ✅ Colors: #0f1115 (bg), #1a1d24 (panels), #00ff9c (primary), #ff3b3b (enemy), #3ba4ff (ally)
-- ✅ Orbitron + Rajdhani fonts
-- ✅ Corner brackets decorations
-- ✅ Scanline overlay effect
-- ✅ Glow buttons with hover states
-- ✅ Mobile-first responsive design
+### Backend Endpoints Added
+- POST `/api/games/{id}/player/eliminate` - Report player elimination
+- POST `/api/games/{id}/player/respawn` - Request respawn
+- PUT `/api/games/{id}/zones/{zone_id}` - Update zone properties
+- POST `/api/games/{id}/zones/{zone_id}/capture` - Capture a zone
+- POST `/api/games/{id}/calculate-sector-scores` - Calculate sector scoring
+
+### Frontend Pages Updated
+- ActiveGamePage: Respawn overlay, map layer toggle, elimination button
+- AdminCommandPage: Zone drawing tool, sector scoring config, enhanced broadcast
+- CreateGamePage: Sector control game type with info panel
 
 ## Prioritized Backlog
 
-### P0 (Critical) - DONE
-- Core authentication ✅
-- Game management ✅
-- Live map view ✅
-
-### P1 (High Priority)
-- Zone drawing tool in map editor
-- Player elimination/respawn tracking
-- Push notifications for mobile
-- Offline mode support
-
-### P2 (Medium Priority)
-- Tournament mode
-- League rankings
-- Advanced analytics with heatmaps
+### P1 (Next)
+- Push notifications for mobile alerts (WebSocket or Service Worker)
 - Team chat integration
+- Zone neighbor configuration for adjacency rules
+
+### P2 (Future)
+- Tournament mode with brackets
+- League rankings and seasons
+- AI match analytics
+- Heatmap replays of player movement
 - Photo/video capture during games
 
-### P3 (Nice to Have)
-- AI match analytics
-- Heatmap replays
-- Drone camera integration
-- Voice chat integration
-
 ## Next Tasks
-1. Implement zone drawing tool for admins
-2. Add player status tracking (alive/down/respawning)
-3. Implement push notifications
-4. Add game history and replay viewing
-5. Enhance analytics with movement heatmaps
+1. Implement WebSocket or Service Worker for push notifications
+2. Add team chat within games
+3. Build tournament bracket system
+4. Add zone neighbor adjacency validation
