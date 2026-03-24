@@ -1,0 +1,165 @@
+{
+  "project_name": "Gremlins WarOps",
+  "theme": "dark",
+  "typography": {
+    "fonts": {
+      "heading": "Orbitron",
+      "body": "Rajdhani",
+      "mono": "JetBrains Mono"
+    },
+    "pairing_archetype": "The \"Tactical HUD\" (Tech/Military)",
+    "rules": [
+      "CRITICAL: Do not use Inter or generic Sans-serifs anywhere.",
+      "Headings (Orbitron) must use uppercase and tight tracking (tracking-tight or tracking-tighter).",
+      "Data metrics (Coordinates, Timers, Stats) must use JetBrains Mono or Rajdhani with tabular nums.",
+      "Overlines / Labels must be Uppercase, tiny (text-xs), wide spacing (tracking-[0.2em]), and use neutral or accent colors."
+    ]
+  },
+  "colors": {
+    "archetype": "ELECTRIC & NEON / TACTICAL MINIMALISM",
+    "background": "#0f1115",
+    "panels": "#1a1d24",
+    "primary": {
+      "DEFAULT": "#00ff9c",
+      "glow": "rgba(0, 255, 156, 0.4)",
+      "muted": "rgba(0, 255, 156, 0.15)"
+    },
+    "tactical": {
+      "enemy": "#ff3b3b",
+      "enemy_glow": "rgba(255, 59, 59, 0.4)",
+      "ally": "#3ba4ff",
+      "neutral": "#ffd23b"
+    },
+    "text": {
+      "primary": "#ffffff",
+      "secondary": "#a1a1aa",
+      "disabled": "#52525b"
+    },
+    "rules": [
+      "NO standard 'Tailwind gray'. Only use the tinted panels color (#1a1d24).",
+      "Apply neon accents sparingly. The UI should be predominantly #0f1115 and #1a1d24. Use #00ff9c for active states and critical information.",
+      "Never use pure black or pure white backgrounds.",
+      "Interactive states must clearly boost contrast: hover states should slightly lighten panel backgrounds and intensify border glow."
+    ]
+  },
+  "visual_enhancers": {
+    "surface_strategies": [
+      {
+        "name": "RETRO-FUTURISM (The 'Terminal/HUD' Look)",
+        "usage": "Global container style",
+        "implementation": "Background #1a1d24, borders 1px solid rgba(0,255,156,0.2). Sharp corners (rounded-none or max rounded-sm). Inner glow for active panels."
+      },
+      {
+        "name": "TACTICAL GLASS",
+        "usage": "Floating panels over Leaflet Maps",
+        "implementation": "bg-[#1a1d24]/80, backdrop-blur-md, border-l-2 border-[#00ff9c], shadow-[0_4px_30px_rgba(0,0,0,0.5)]. No muddy gray transparency."
+      },
+      {
+        "name": "CRT SCANLINES",
+        "usage": "Global aesthetic overlay",
+        "implementation": "Use a subtle repeating-linear-gradient overlay with pointer-events-none over the main container to give a military terminal feel."
+      }
+    ],
+    "icons": {
+      "library": "phosphor-icons",
+      "install": "yarn add @phosphor-icons/react",
+      "style": "Use 'Duotone' or 'Fill' for active states, 'Regular' for inactive. DO NOT use emojis."
+    }
+  },
+  "layouts": {
+    "spacing_philosophy": "Functional Density & Tactical Whitespace",
+    "modes": {
+      "player_mobile": {
+        "description": "Mobile-first HUD. Action-oriented, anti-glare, edge-to-edge.",
+        "rules": [
+          "The Map is the Hero (z-index 0). UI elements float on top (z-index 10+).",
+          "Controls must be at the bottom (thumb-reachable). Use massive pill-shaped or angled buttons.",
+          "Use safe-area padding for mobile."
+        ]
+      },
+      "admin_desktop": {
+        "description": "Command Center / High-Density Grid",
+        "rules": [
+          "Base Grid: grid-cols-12, gap-4.",
+          "Every widget must have sharp edges. Fill 100% of grid perfectly (no jagged bottoms).",
+          "Include a permanent sidebar or top tactical nav bar."
+        ]
+      }
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-[#00ff9c]/10 border border-[#00ff9c] text-[#00ff9c] uppercase tracking-wider hover:bg-[#00ff9c]/20 hover:shadow-[0_0_15px_rgba(0,255,156,0.3)] transition-all",
+      "danger": "bg-[#ff3b3b]/10 border border-[#ff3b3b] text-[#ff3b3b] uppercase tracking-wider hover:bg-[#ff3b3b]/20 hover:shadow-[0_0_15px_rgba(255,59,59,0.3)]",
+      "shape": "Use angled cuts (clip-path) or sharp corners (rounded-none)."
+    },
+    "panels": {
+      "base": "bg-[#1a1d24] border border-[#ffffff]/10 p-4 relative overflow-hidden",
+      "decoration": "Add pseudo-elements for 'corner brackets' (e.g., small 2x2px squares in corners) to enhance the HUD feel."
+    },
+    "charts": {
+      "rules": "Use Shadcn charts (Recharts) with deep dark backgrounds and neon stroke colors (#00ff9c, #ff3b3b, #3ba4ff). Remove gridlines to reduce noise."
+    }
+  },
+  "motion": {
+    "rules": [
+      "Radar Sweep: Use framer-motion to create a rotating conic-gradient for the radar scan effect on map or lobby.",
+      "Ping Animations: Ripple effects (scale up, fade out) on GPS coordinates using framer-motion.",
+      "Glitch/Flicker: Add subtle opacity flickers to titles on load to simulate a boot-up sequence.",
+      "NO slow 'ease-in-out' fades. Use sharp, fast transitions (duration-150 ease-out) to feel like military hardware."
+    ]
+  },
+  "accessibility": {
+    "contrast": "CRITICAL: Text over maps must have a text-shadow or solid backdrop to remain visible against dynamic map tiles. Ensure #00ff9c meets 3:1 ratio against #1a1d24.",
+    "targets": "Minimum tap target size 48x48px for all mobile game interactions (calling medics, using perks).",
+    "testing": "All interactive elements MUST include data-testid attribute in kebab-case (e.g., data-testid='call-medic-btn')."
+  },
+  "media": {
+    "image_urls": [
+      {
+        "url": "https://images.unsplash.com/photo-1769430534992-0c5f4a6c3fa3?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njl8MHwxfHNlYXJjaHwyfHx0YWN0aWNhbCUyMGFpcnNvZnQlMjBwbGF5ZXJ8ZW58MHx8fHwxNzc0Mzc3NTEwfDA&ixlib=rb-4.1.0&q=85",
+        "category": "Hero/Lobby",
+        "description": "Soldier in tactical gear holding a rifle indoors - Use for login background or game lobby."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1773839421072-bc9dbc4b8934?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2Mzl8MHwxfHNlYXJjaHwzfHxuaWdodCUyMHZpc2lvbiUyMHRhY3RpY2FsfGVufDB8fHx8MTc3NDM3NzUxN3ww&ixlib=rb-4.1.0&q=85",
+        "category": "Admin Dashboard",
+        "description": "Soldier wearing night vision goggles - Use for scenario editor header or admin command center."
+      },
+      {
+        "url": "https://images.pexels.com/photos/29656048/pexels-photo-29656048.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "category": "Profile/Team",
+        "description": "Close-up of a tactical helmet - Use for player profile placeholder or team banner."
+      }
+    ],
+    "rules": "Overlay images with a #0f1115/60 tint and subtle noise to match the dark tactical aesthetic."
+  },
+  "3d_libraries": {
+    "primary": "Leaflet.js / react-leaflet",
+    "map_tiles": "Use dark-themed map tiles (e.g., CartoDB Dark Matter or Mapbox Dark) to fit the UI. NEVER use standard bright Google Maps tiles.",
+    "effects": "Use framer-motion for UI interactions. No heavy 3D required, focus on high-performance 2D mapping and real-time polling updates."
+  },
+  "instructions_to_main_agent": [
+    "You are building a military-grade tactical HUD. The UI must feel lethal, precise, and tech-heavy.",
+    "DO NOT use generic Shadcn styling. Override all border-radii to rounded-none or rounded-sm. Override borders to use #00ff9c/20 or #ffffff/10.",
+    "For the Map view (Player mode), make it fullscreen. Float the controls over it using absolutely positioned divs with backdrop-blur.",
+    "Implement the Leaflet map with dark tiles immediately.",
+    "Use Phosphor icons. Do not use Lucide or emojis.",
+    "Ensure all buttons have hover states that 'glow' (use drop-shadow or box-shadow with the neon colors)."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "Dark colors look good when used independently without gradients. DO NOT use dark colors as gradients.",
+    "Don't make generic centered layouts, simplistic gradients, and uniform styling.",
+    "Create depth through layered design elements with z-index hierarchy and glassmorphism.",
+    "You MUST NOT apply universal transition (e.g., transition: all). This breaks transforms.",
+    "You MUST NOT center align the app container (.App { text-align: center; }).",
+    "Always use modern button styles (sharp angular cuts or pill-shaped for mobile) with interaction animations.",
+    "NEVER use emojis for icons.",
+    "Every interaction needs micro-animations - hover states, transitions.",
+    "Use 2-3x more spacing than feels comfortable, except in high-density data tables.",
+    "Subtle grain textures and noise overlays separate good from extraordinary.",
+    "Missing image categories = main agent will use placeholder text which is FORBIDDEN. Use the provided image URLs.",
+    "Components MUST use named exports. Pages MUST use default exports.",
+    "Use sonner for toasts, located in /app/src/components/ui/sonner.tsx."
+  ]
+}
