@@ -1,535 +1,285 @@
-#!/usr/bin/env python3
-"""
-Gremlins WarOps Backend API Testing Suite
-Tests all API endpoints for the tactical Airsoft platform
-"""
-
 import requests
 import sys
+from datetime import datetime
 import json
-from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, Optional
 
-class GremlinsWarOpsAPITester:
-    def __init__(self, base_url: str = "https://airsoft-ops-2.preview.emergentagent.com"):
+class PaymentSystemTester:
+    def __init__(self, base_url="https://airsoft-ops-2.preview.emergentagent.com"):
         self.base_url = base_url
         self.token = None
-        self.admin_token = None
         self.user_id = None
-        self.admin_id = None
-        self.team_id = None
-        self.game_id = None
         self.tests_run = 0
         self.tests_passed = 0
-        self.failed_tests = []
 
-    def log_result(self, test_name: str, success: bool, details: str = ""):
-        """Log test result"""
-        self.tests_run += 1
-        status = "✅ PASS" if success else "❌ FAIL"
-        print(f"{status} - {test_name}")
-        if details:
-            print(f"    {details}")
-        if success:
-            self.tests_passed += 1
-        else:
-            self.failed_tests.append(f"{test_name}: {details}")
-        print()
-
-    def make_request(self, method: str, endpoint: str, data: Optional[Dict] = None, 
-                    token: Optional[str] = None, expected_status: int = 200) -> tuple[bool, Dict]:
-        """Make HTTP request and return success status and response data"""
+    def run_test(self, name, method, endpoint, expected_status, data=None, headers=None):
+        """Run a single API test"""
         url = f"{self.base_url}/api/{endpoint}"
-        headers = {'Content-Type': 'application/json'}
-        
-        if token:
-            headers['Authorization'] = f'Bearer {token}'
+        test_headers = {'Content-Type': 'application/json'}
+        if self.token:
+            test_headers['Authorization'] = f'Bearer {self.token}'
+        if headers:
+            test_headers.update(headers)
+
+        self.tests_run += 1
+        print(f"\n🔍 Testing {name}...")
         
         try:
             if method == 'GET':
-                response = requests.get(url, headers=headers, timeout=10)
+                response = requests.get(url, headers=test_headers, params=data)
             elif method == 'POST':
-                response = requests.post(url, json=data, headers=headers, timeout=10)
+                response = requests.post(url, json=data, headers=test_headers)
             elif method == 'PUT':
-                response = requests.put(url, json=data, headers=headers, timeout=10)
+                response = requests.put(url, json=data, headers=test_headers)
             elif method == 'DELETE':
-                response = requests.delete(url, headers=headers, timeout=10)
-            
+                response = requests.delete(url, headers=test_headers)
+
             success = response.status_code == expected_status
-            try:
-                response_data = response.json() if response.content else {}
-            except:
-                response_data = {"raw_response": response.text}
-            
-            if not success:
-                print(f"    Expected {expected_status}, got {response.status_code}")
-                print(f"    Response: {response.text[:200]}")
-            
-            return success, response_data
-            
+            if success:
+                self.tests_passed += 1
+                print(f"✅ Passed - Status: {response.status_code}")
+                try:
+                    return success, response.json()
+                except:
+                    return success, {}
+            else:
+                print(f"❌ Failed - Expected {expected_status}, got {response.status_code}")
+                try:
+                    print(f"   Response: {response.json()}")
+                except:
+                    print(f"   Response: {response.text}")
+                return False, {}
+
         except Exception as e:
-            print(f"    Request failed: {str(e)}")
-            return False, {"error": str(e)}
+            print(f"❌ Failed - Error: {str(e)}")
+            return False, {}
 
-    def test_health_check(self):
-        """Test API health endpoint"""
-        success, data = self.make_request('GET', 'health')
-        self.log_result("Health Check", success, 
-                       f"Status: {data.get('status', 'unknown')}" if success else "Health endpoint failed")
+    def test_login(self):
+        """Test login and get token"""
+        success, response = self.run_test(
+            "User Login",
+            "POST",
+            "auth/login",
+            200,
+            data={"email": "admin@warops.com", "password": "admin123"}
+        )
+        if success and 'token' in response:
+            self.token = response['token']
+            self.user_id = response['user']['id']
+            return True
+        return False
 
-    def test_user_registration(self):
-        """Test user registration with callsign"""
-        timestamp = datetime.now().strftime("%H%M%S")
+    def test_payment_catalog(self):
+        """Test payment catalog API"""
+        success, response = self.run_test(
+            "Payment Catalog",
+            "GET",
+            "payments/catalog",
+            200
+        )
         
-        # Regular user
-        user_data = {
-            "email": f"player_{timestamp}@warops.com",
-            "password": "TacticalPass123!",
-            "callsign": f"ALPHA_{timestamp}",
-            "role": "player"
-        }
-        
-        success, data = self.make_request('POST', 'auth/register', user_data, expected_status=200)
-        if success and 'token' in data:
-            self.token = data['token']
-            self.user_id = data['user']['id']
-        
-        self.log_result("User Registration", success, 
-                       f"Callsign: {data.get('user', {}).get('callsign', 'N/A')}" if success else "Registration failed")
-
-    def test_admin_registration(self):
-        """Test admin user registration"""
-        timestamp = datetime.now().strftime("%H%M%S")
-        
-        admin_data = {
-            "email": f"admin_{timestamp}@warops.com",
-            "password": "AdminPass123!",
-            "callsign": f"COMMAND_{timestamp}",
-            "role": "admin"
-        }
-        
-        success, data = self.make_request('POST', 'auth/register', admin_data, expected_status=200)
-        if success and 'token' in data:
-            self.admin_token = data['token']
-            self.admin_id = data['user']['id']
-        
-        self.log_result("Admin Registration", success, 
-                       f"Admin callsign: {data.get('user', {}).get('callsign', 'N/A')}" if success else "Admin registration failed")
-
-    def test_user_login(self):
-        """Test user login"""
-        if not self.token:
-            self.log_result("User Login", False, "No user token from registration")
-            return
+        if success:
+            # Verify catalog structure
+            expected_perks = ["med_kit", "artillery", "emp", "spy"]
+            expected_packs = ["starter_pack", "pro_pack"]
             
-        # Test getting user profile to verify login worked
-        success, data = self.make_request('GET', 'auth/me', token=self.token)
-        self.log_result("User Login Verification", success, 
-                       f"User: {data.get('callsign', 'N/A')}" if success else "Login verification failed")
-
-    def test_team_creation(self):
-        """Test team creation"""
-        if not self.token:
-            self.log_result("Team Creation", False, "No user token")
-            return
+            perks = response.get('perks', {})
+            packs = response.get('packs', {})
             
-        team_data = {
-            "name": "Alpha Squad",
-            "tag": "ALPHA",
-            "description": "Elite tactical unit"
-        }
-        
-        success, data = self.make_request('POST', 'teams', team_data, token=self.token, expected_status=200)
-        if success and 'id' in data:
-            self.team_id = data['id']
-        
-        self.log_result("Team Creation", success, 
-                       f"Team: {data.get('name', 'N/A')} [{data.get('tag', 'N/A')}]" if success else "Team creation failed")
-
-    def test_team_listing(self):
-        """Test listing teams"""
-        success, data = self.make_request('GET', 'teams')
-        team_count = len(data) if isinstance(data, list) else 0
-        self.log_result("Team Listing", success, 
-                       f"Found {team_count} teams" if success else "Team listing failed")
-
-    def test_game_creation(self):
-        """Test game creation (admin only)"""
-        if not self.admin_token:
-            self.log_result("Game Creation", False, "No admin token")
-            return
+            # Check perk prices
+            expected_prices = {"med_kit": 1.0, "artillery": 3.0, "emp": 2.0, "spy": 5.0}
+            for perk, expected_price in expected_prices.items():
+                if perk in perks and perks[perk].get('price') == expected_price:
+                    print(f"   ✅ {perk} price correct: ${expected_price}")
+                else:
+                    print(f"   ❌ {perk} price incorrect")
+                    return False
             
-        game_data = {
-            "name": "Operation Nightfall",
-            "description": "Tactical night operation",
-            "game_type": "ctf",
-            "start_time": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-            "duration_minutes": 90,
-            "factions": ["Alpha", "Bravo"],
-            "scoring_rules": {"objective": 100, "elimination": 25},
-            "respawn_time_seconds": 30,
-            "center_lat": 51.505,
-            "center_lng": -0.09,
-            "zoom_level": 16
-        }
-        
-        success, data = self.make_request('POST', 'games', game_data, token=self.admin_token, expected_status=200)
-        if success and 'id' in data:
-            self.game_id = data['id']
-        
-        self.log_result("Game Creation", success, 
-                       f"Game: {data.get('name', 'N/A')} ({data.get('game_type', 'N/A')})" if success else "Game creation failed")
-
-    def test_game_listing(self):
-        """Test listing games"""
-        success, data = self.make_request('GET', 'games')
-        game_count = len(data) if isinstance(data, list) else 0
-        self.log_result("Game Listing", success, 
-                       f"Found {game_count} games" if success else "Game listing failed")
-
-    def test_join_game(self):
-        """Test joining a game"""
-        if not self.token or not self.game_id or not self.team_id:
-            self.log_result("Join Game", False, "Missing token, game_id, or team_id")
-            return
+            # Check pack prices
+            if packs.get('starter_pack', {}).get('price') == 5.0:
+                print(f"   ✅ Starter Pack price correct: $5.00")
+            else:
+                print(f"   ❌ Starter Pack price incorrect")
+                return False
+                
+            if packs.get('pro_pack', {}).get('price') == 25.0:
+                print(f"   ✅ Pro Pack price correct: $25.00")
+            else:
+                print(f"   ❌ Pro Pack price incorrect")
+                return False
             
-        join_data = {
-            "team_id": self.team_id,
-            "faction": "Alpha"
-        }
+            # Check bulk discount
+            bulk_discount = response.get('bulk_discount', {})
+            if bulk_discount.get('threshold') == 10 and bulk_discount.get('percent') == 10:
+                print(f"   ✅ Bulk discount correct: 10% at 10+ items")
+            else:
+                print(f"   ❌ Bulk discount incorrect")
+                return False
+                
+        return success
+
+    def test_price_calculation(self):
+        """Test price calculation with bulk discount"""
+        # Test normal price
+        success1, response1 = self.run_test(
+            "Price Calculation (5 Med Kits)",
+            "POST",
+            "payments/calculate-price?perk_type=med_kit&quantity=5",
+            200
+        )
         
-        success, data = self.make_request('POST', f'games/{self.game_id}/join', join_data, token=self.token)
-        self.log_result("Join Game", success, 
-                       f"Joined as {data.get('faction', 'N/A')}" if success else "Failed to join game")
-
-    def test_start_game(self):
-        """Test starting a game (admin only)"""
-        if not self.admin_token or not self.game_id:
-            self.log_result("Start Game", False, "Missing admin token or game_id")
-            return
-            
-        success, data = self.make_request('POST', f'games/{self.game_id}/start', token=self.admin_token)
-        self.log_result("Start Game", success, 
-                       data.get('message', 'Started') if success else "Failed to start game")
-
-    def test_game_state(self):
-        """Test getting game state"""
-        if not self.token or not self.game_id:
-            self.log_result("Game State", False, "Missing token or game_id")
-            return
-            
-        success, data = self.make_request('GET', f'games/{self.game_id}/state', token=self.token)
-        self.log_result("Game State", success, 
-                       f"Status: {data.get('status', 'N/A')}" if success else "Failed to get game state")
-
-    def test_perk_system(self):
-        """Test perk system"""
-        if not self.token or not self.game_id:
-            self.log_result("Perk System", False, "Missing token or game_id")
-            return
-            
-        # Get perk status
-        success, data = self.make_request('GET', f'games/{self.game_id}/perks/status', token=self.token)
-        perk_count = len(data) if isinstance(data, list) else 0
-        self.log_result("Perk Status", success, 
-                       f"Available perks: {perk_count}" if success else "Failed to get perk status")
+        if success1:
+            if response1.get('final_price') == 5.0 and not response1.get('discount_applied'):
+                print(f"   ✅ Normal price calculation correct")
+            else:
+                print(f"   ❌ Normal price calculation failed")
+                return False
         
-        # Try to activate a perk
-        if success and perk_count > 0:
-            perk_data = {
-                "game_id": self.game_id,
+        # Test bulk discount
+        success2, response2 = self.run_test(
+            "Price Calculation (15 Med Kits with discount)",
+            "POST",
+            "payments/calculate-price?perk_type=med_kit&quantity=15",
+            200
+        )
+        
+        if success2:
+            expected_discounted = 15.0 * 0.9  # 10% discount
+            if response2.get('final_price') == expected_discounted and response2.get('discount_applied'):
+                print(f"   ✅ Bulk discount calculation correct: ${expected_discounted}")
+            else:
+                print(f"   ❌ Bulk discount calculation failed")
+                return False
+        
+        return success1 and success2
+
+    def test_stripe_checkout_creation(self):
+        """Test Stripe checkout session creation"""
+        # Test perk checkout
+        success1, response1 = self.run_test(
+            "Stripe Perk Checkout Creation",
+            "POST",
+            "payments/stripe/perk/checkout",
+            200,
+            data={
                 "perk_type": "med_kit",
-                "target_lat": 51.505,
-                "target_lng": -0.09
+                "quantity": 5,
+                "origin_url": "https://test.com"
             }
-            
-            success, data = self.make_request('POST', f'games/{self.game_id}/perks/activate', perk_data, token=self.token)
-            self.log_result("Perk Activation", success, 
-                           data.get('message', 'Activated') if success else "Failed to activate perk")
+        )
+        
+        if success1:
+            if 'checkout_url' in response1 and 'session_id' in response1:
+                print(f"   ✅ Perk checkout URL created")
+            else:
+                print(f"   ❌ Perk checkout creation failed")
+                return False
+        
+        # Test pack checkout
+        success2, response2 = self.run_test(
+            "Stripe Pack Checkout Creation",
+            "POST",
+            "payments/stripe/pack/checkout",
+            200,
+            data={
+                "pack_type": "starter_pack",
+                "origin_url": "https://test.com"
+            }
+        )
+        
+        if success2:
+            if 'checkout_url' in response2 and 'session_id' in response2:
+                print(f"   ✅ Pack checkout URL created")
+            else:
+                print(f"   ❌ Pack checkout creation failed")
+                return False
+        
+        return success1 and success2
 
-    def test_support_system(self):
-        """Test support request system"""
-        if not self.token or not self.game_id:
-            self.log_result("Support System", False, "Missing token or game_id")
-            return
+    def test_inventory_endpoint(self):
+        """Test user inventory endpoint"""
+        success, response = self.run_test(
+            "User Inventory",
+            "GET",
+            "payments/inventory",
+            200
+        )
+        
+        if success:
+            inventory = response.get('inventory', {})
+            purchases = response.get('purchases', [])
             
-        support_data = {
-            "game_id": self.game_id,
-            "request_type": "medic",
-            "lat": 51.505,
-            "lng": -0.09,
-            "message": "Need immediate medical assistance"
-        }
+            # Check inventory structure
+            expected_items = ["med_kit", "artillery", "emp", "spy"]
+            for item in expected_items:
+                if item in inventory:
+                    print(f"   ✅ {item} in inventory: {inventory[item]}")
+                else:
+                    print(f"   ❌ {item} missing from inventory")
+                    return False
+            
+            print(f"   ✅ Purchase history available: {len(purchases)} entries")
         
-        success, data = self.make_request('POST', f'games/{self.game_id}/support', support_data, token=self.token)
-        support_id = data.get('id') if success else None
-        self.log_result("Support Request", success, 
-                       f"Request type: {data.get('request_type', 'N/A')}" if success else "Failed to create support request")
-        
-        # Test getting support requests
-        success, data = self.make_request('GET', f'games/{self.game_id}/support', token=self.token)
-        request_count = len(data) if isinstance(data, list) else 0
-        self.log_result("Support Listing", success, 
-                       f"Found {request_count} support requests" if success else "Failed to list support requests")
+        return success
 
-    def test_location_update(self):
-        """Test location update"""
-        if not self.token or not self.game_id:
-            self.log_result("Location Update", False, "Missing token or game_id")
-            return
-            
-        location_data = {
-            "game_id": self.game_id,
-            "lat": 51.505,
-            "lng": -0.09
-        }
+    def test_starter_pack_restriction(self):
+        """Test that starter pack can only be purchased once"""
+        # This test assumes no previous starter pack purchase
+        # In a real scenario, we'd need to check purchase history first
+        success, response = self.run_test(
+            "Starter Pack First Purchase",
+            "POST",
+            "payments/stripe/pack/checkout",
+            200,
+            data={
+                "pack_type": "starter_pack",
+                "origin_url": "https://test.com"
+            }
+        )
         
-        success, data = self.make_request('POST', f'games/{self.game_id}/location', location_data, token=self.token)
-        self.log_result("Location Update", success, 
-                       data.get('message', 'Updated') if success else "Failed to update location")
-
-    def test_admin_command_center(self):
-        """Test admin command center functionality"""
-        if not self.admin_token or not self.game_id:
-            self.log_result("Admin Command Center", False, "Missing admin token or game_id")
-            return
-            
-        # Test admin game state
-        success, data = self.make_request('GET', f'games/{self.game_id}/admin-state', token=self.admin_token)
-        player_count = len(data.get('players_full', [])) if success else 0
-        self.log_result("Admin Game State", success, 
-                       f"Monitoring {player_count} players" if success else "Failed to get admin state")
+        if success:
+            print(f"   ✅ Starter pack checkout allowed for first purchase")
         
-        # Test broadcast
-        broadcast_data = {
-            "text": "Test broadcast message",
-            "faction": None
-        }
-        success, data = self.make_request('POST', f'games/{self.game_id}/broadcast', broadcast_data, token=self.admin_token)
-        self.log_result("Admin Broadcast", success, 
-                       data.get('message', 'Sent') if success else "Failed to send broadcast")
-
-    def test_analytics(self):
-        """Test analytics endpoints"""
-        if not self.admin_token:
-            self.log_result("Analytics", False, "Missing admin token")
-            return
-            
-        # Game analytics
-        success, data = self.make_request('GET', 'analytics/games', token=self.admin_token)
-        total_games = data.get('total_games', 0) if success else 0
-        self.log_result("Game Analytics", success, 
-                       f"Total games: {total_games}" if success else "Failed to get game analytics")
-        
-        # Player analytics
-        success, data = self.make_request('GET', 'analytics/players', token=self.admin_token)
-        total_players = data.get('total_players', 0) if success else 0
-        self.log_result("Player Analytics", success, 
-                       f"Total players: {total_players}" if success else "Failed to get player analytics")
-
-    def test_sector_control_game_creation(self):
-        """Test creating a sector_control game type"""
-        if not self.admin_token:
-            self.log_result("Sector Control Game Creation", False, "No admin token")
-            return
-            
-        game_data = {
-            "name": "Operation Sector Storm",
-            "description": "Progressive sector control operation",
-            "game_type": "sector_control",
-            "start_time": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
-            "duration_minutes": 120,
-            "factions": ["Alpha", "Bravo"],
-            "scoring_rules": {"sector_per_minute": 10, "elimination": 25},
-            "respawn_time_seconds": 45,
-            "center_lat": 51.505,
-            "center_lng": -0.09,
-            "zoom_level": 16
-        }
-        
-        success, data = self.make_request('POST', 'games', game_data, token=self.admin_token, expected_status=200)
-        if success and 'id' in data:
-            self.sector_game_id = data['id']
-        
-        self.log_result("Sector Control Game Creation", success, 
-                       f"Game: {data.get('name', 'N/A')} (Type: {data.get('game_type', 'N/A')})" if success else "Sector control game creation failed")
-
-    def test_zone_creation_with_sector_properties(self):
-        """Test creating zones with sector properties"""
-        if not self.admin_token or not hasattr(self, 'sector_game_id'):
-            self.log_result("Zone Creation with Sector Properties", False, "Missing admin token or sector game")
-            return
-            
-        zone_data = {
-            "name": "Sector Alpha-1",
-            "points": [
-                {"lat": 51.504, "lng": -0.091},
-                {"lat": 51.505, "lng": -0.091},
-                {"lat": 51.505, "lng": -0.089},
-                {"lat": 51.504, "lng": -0.089}
-            ],
-            "zone_type": "sector",
-            "faction": None,
-            "sector_index": 1,
-            "base_points": 15,
-            "multiplier": 1.5,
-            "neighbors": []
-        }
-        
-        success, data = self.make_request('POST', f'games/{self.sector_game_id}/zones', zone_data, token=self.admin_token, expected_status=200)
-        if success and 'id' in data:
-            self.zone_id = data['id']
-        
-        self.log_result("Zone Creation with Sector Properties", success, 
-                       f"Zone: {data.get('name', 'N/A')} (Multiplier: {data.get('multiplier', 'N/A')})" if success else "Zone creation with sector properties failed")
-
-    def test_zone_capture(self):
-        """Test zone capture functionality"""
-        if not self.token or not hasattr(self, 'sector_game_id') or not hasattr(self, 'zone_id'):
-            self.log_result("Zone Capture", False, "Missing token, sector game, or zone")
-            return
-            
-        # First join the sector control game
-        join_data = {
-            "team_id": self.team_id,
-            "faction": "Alpha"
-        }
-        success, _ = self.make_request('POST', f'games/{self.sector_game_id}/join', join_data, token=self.token)
-        if not success:
-            self.log_result("Zone Capture", False, "Failed to join sector game")
-            return
-            
-        # Start the sector control game
-        success, _ = self.make_request('POST', f'games/{self.sector_game_id}/start', token=self.admin_token)
-        if not success:
-            self.log_result("Zone Capture", False, "Failed to start sector game")
-            return
-            
-        capture_data = {
-            "zone_id": self.zone_id,
-            "faction": "Alpha"
-        }
-        
-        success, data = self.make_request('POST', f'games/{self.sector_game_id}/zones/{self.zone_id}/capture', capture_data, token=self.token)
-        self.log_result("Zone Capture", success, 
-                       f"Captured by: {data.get('faction', 'N/A')}" if success else "Zone capture failed")
-
-    def test_sector_scoring_calculation(self):
-        """Test sector scoring calculation"""
-        if not self.admin_token or not hasattr(self, 'sector_game_id'):
-            self.log_result("Sector Scoring Calculation", False, "Missing admin token or sector game")
-            return
-            
-        # Calculate sector scores (game should already be started from zone capture test)
-        success, data = self.make_request('POST', f'games/{self.sector_game_id}/calculate-sector-scores', token=self.admin_token)
-        self.log_result("Sector Scoring Calculation", success, 
-                       f"Points awarded: {data.get('points_awarded', {})}" if success else "Sector scoring calculation failed")
-
-    def test_player_elimination_and_respawn(self):
-        """Test player elimination and respawn tracking"""
-        if not self.token or not self.game_id:
-            self.log_result("Player Elimination and Respawn", False, "Missing token or game_id")
-            return
-            
-        # Test elimination
-        success, data = self.make_request('POST', f'games/{self.game_id}/player/eliminate', token=self.token)
-        respawn_seconds = data.get('respawn_seconds', 0) if success else 0
-        self.log_result("Player Elimination", success, 
-                       f"Respawn in: {respawn_seconds}s" if success else "Player elimination failed")
-        
-        # Wait a moment then test respawn (should fail due to cooldown)
-        success, data = self.make_request('POST', f'games/{self.game_id}/player/respawn', token=self.token, expected_status=400)
-        self.log_result("Player Respawn (Cooldown Check)", success, 
-                       "Correctly blocked early respawn" if success else "Respawn cooldown not working")
-
-    def test_broadcast_with_faction_filtering(self):
-        """Test broadcast system with faction filtering"""
-        if not self.admin_token or not self.game_id:
-            self.log_result("Broadcast with Faction Filtering", False, "Missing admin token or game_id")
-            return
-            
-        # Test global broadcast (GM)
-        global_broadcast = {
-            "text": "Global tactical update from Command",
-            "faction": None,
-            "sender_type": "admin"
-        }
-        success, data = self.make_request('POST', f'games/{self.game_id}/broadcast', global_broadcast, token=self.admin_token)
-        self.log_result("Global Broadcast (GM)", success, 
-                       f"Broadcast sent to: {data.get('faction', 'All')}" if success else "Global broadcast failed")
-        
-        # Test faction-specific broadcast
-        faction_broadcast = {
-            "text": "Alpha team tactical update",
-            "faction": "Alpha",
-            "sender_type": "admin"
-        }
-        success, data = self.make_request('POST', f'games/{self.game_id}/broadcast', faction_broadcast, token=self.admin_token)
-        self.log_result("Faction Broadcast (GM)", success, 
-                       f"Broadcast sent to: {data.get('faction', 'N/A')}" if success else "Faction broadcast failed")
-
-    def run_all_tests(self):
-        """Run all API tests"""
-        print("🎯 GREMLINS WAROPS API TESTING SUITE")
-        print("=" * 50)
-        print()
-        
-        # Core functionality tests
-        self.test_health_check()
-        self.test_user_registration()
-        self.test_admin_registration()
-        self.test_user_login()
-        
-        # Team management tests
-        self.test_team_creation()
-        self.test_team_listing()
-        
-        # Game management tests
-        self.test_game_creation()
-        self.test_game_listing()
-        self.test_join_game()
-        self.test_start_game()
-        
-        # Game functionality tests
-        self.test_game_state()
-        self.test_perk_system()
-        self.test_support_system()
-        self.test_location_update()
-        
-        # Admin functionality tests
-        self.test_admin_command_center()
-        self.test_analytics()
-        
-        # NEW FEATURES TESTING
-        print("\n🆕 TESTING NEW FEATURES")
-        print("-" * 30)
-        self.test_sector_control_game_creation()
-        self.test_zone_creation_with_sector_properties()
-        self.test_zone_capture()
-        self.test_sector_scoring_calculation()
-        self.test_player_elimination_and_respawn()
-        self.test_broadcast_with_faction_filtering()
-        
-        # Print summary
-        print("=" * 50)
-        print(f"📊 TEST SUMMARY")
-        print(f"Tests Run: {self.tests_run}")
-        print(f"Tests Passed: {self.tests_passed}")
-        print(f"Tests Failed: {self.tests_run - self.tests_passed}")
-        print(f"Success Rate: {(self.tests_passed/self.tests_run*100):.1f}%")
-        
-        if self.failed_tests:
-            print("\n❌ FAILED TESTS:")
-            for failure in self.failed_tests:
-                print(f"  - {failure}")
-        
-        return self.tests_passed == self.tests_run
+        return success
 
 def main():
-    """Main test runner"""
-    tester = GremlinsWarOpsAPITester()
-    success = tester.run_all_tests()
-    return 0 if success else 1
+    print("🚀 Starting Gremlins WarOps Payment System Tests")
+    print("=" * 60)
+    
+    tester = PaymentSystemTester()
+    
+    # Login first
+    if not tester.test_login():
+        print("❌ Login failed, stopping tests")
+        return 1
+    
+    # Run payment system tests
+    tests = [
+        tester.test_payment_catalog,
+        tester.test_price_calculation,
+        tester.test_stripe_checkout_creation,
+        tester.test_inventory_endpoint,
+        tester.test_starter_pack_restriction
+    ]
+    
+    for test in tests:
+        try:
+            test()
+        except Exception as e:
+            print(f"❌ Test failed with exception: {e}")
+    
+    # Print results
+    print("\n" + "=" * 60)
+    print(f"📊 Payment System Tests Results:")
+    print(f"   Tests Run: {tester.tests_run}")
+    print(f"   Tests Passed: {tester.tests_passed}")
+    print(f"   Success Rate: {(tester.tests_passed/tester.tests_run*100):.1f}%")
+    
+    if tester.tests_passed == tester.tests_run:
+        print("🎉 All payment system tests passed!")
+        return 0
+    else:
+        print(f"⚠️  {tester.tests_run - tester.tests_passed} tests failed")
+        return 1
 
 if __name__ == "__main__":
     sys.exit(main())

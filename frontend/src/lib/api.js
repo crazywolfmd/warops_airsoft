@@ -111,4 +111,15 @@ export const analyticsAPI = {
   getPlayers: () => api.get('/analytics/players'),
 };
 
+// Payment APIs
+export const paymentAPI = {
+  getCatalog: () => api.get('/payments/catalog'),
+  calculatePrice: (perkType, quantity) => api.post('/payments/calculate-price', null, { params: { perk_type: perkType, quantity } }),
+  stripePerkCheckout: (data) => api.post('/payments/stripe/perk/checkout', data),
+  stripePackCheckout: (data) => api.post('/payments/stripe/pack/checkout', data),
+  stripeStatus: (sessionId) => api.get(`/payments/stripe/status/${sessionId}`),
+  getInventory: () => api.get('/payments/inventory'),
+  usePerk: (gameId, perkType) => api.post(`/payments/use-perk/${gameId}`, null, { params: { perk_type: perkType } }),
+};
+
 export default api;

@@ -18,6 +18,8 @@ import AdminDashboardPage from "./pages/AdminDashboardPage";
 import CreateGamePage from "./pages/CreateGamePage";
 import AdminCommandPage from "./pages/AdminCommandPage";
 import AnalyticsPage from "./pages/AnalyticsPage";
+import ShopPage from "./pages/ShopPage";
+import PaymentResultPage from "./pages/PaymentResultPage";
 
 // Protected Route Component
 const ProtectedRoute = ({ children, adminOnly = false }) => {
@@ -147,6 +149,30 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <AnalyticsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/shop"
+        element={
+          <ProtectedRoute>
+            <ShopPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/payment/success"
+        element={
+          <ProtectedRoute>
+            <PaymentResultPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/payment/cancel"
+        element={
+          <ProtectedRoute>
+            <PaymentResultPage />
           </ProtectedRoute>
         }
       />

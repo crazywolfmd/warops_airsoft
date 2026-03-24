@@ -14,7 +14,8 @@ import {
   Shield,
   Gear,
   SignOut,
-  ChartLine
+  ChartLine,
+  ShoppingCart
 } from '@phosphor-icons/react';
 
 export default function DashboardPage() {
@@ -62,6 +63,14 @@ export default function DashboardPage() {
           </Link>
 
           <nav className="flex items-center gap-4">
+            <Link 
+              to="/shop" 
+              className="flex items-center gap-2 text-neutral hover:text-primary transition-colors"
+              data-testid="shop-link"
+            >
+              <ShoppingCart size={20} />
+              <span className="hidden sm:block text-sm">SHOP</span>
+            </Link>
             {isAdmin && (
               <>
                 <Link 

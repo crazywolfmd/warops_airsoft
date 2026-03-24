@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -12,6 +12,14 @@ import uuid
 from datetime import datetime, timezone, timedelta
 import jwt
 import bcrypt
+
+# Stripe integration
+from emergentintegrations.payments.stripe.checkout import (
+    StripeCheckout, 
+    CheckoutSessionResponse, 
+    CheckoutStatusResponse, 
+    CheckoutSessionRequest
+)
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -1137,6 +1145,322 @@ async def root():
 @api_router.get("/health")
 async def health():
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+# ============== PAYMENT SYSTEM ==============
+
+# Perk and Pack Definitions
+PERKS = {
+    "med_kit": {"name": "Med Kit", "description": "Instant health restoration", "price": 1.00},
+    "artillery": {"name": "Artillery Strike", "description": "Call in fire support on marked area", "price": 3.00},
+    "emp": {"name": "EMP Strike", "description": "Disable enemy electronics - they see naked map only", "price": 2.00},
+    "spy": {"name": "Spy", "description": "Reveal enemy positions for 10 seconds (once per game)", "price": 5.00}
+}
+
+PACKS = {
+    "starter_pack": {
+        "name": "Starter Pack",
+        "description": "First-time purchase only! Great value for beginners.",
+        "price": 5.00,
+        "first_time_only": True,
+        "contents": {"med_kit": 5, "artillery": 1, "emp": 1}
+    },
+    "pro_pack": {
+        "name": "Pro Pack",
+        "description": "Ultimate tactical advantage for serious operators",
+        "price": 25.00,
+        "first_time_only": False,
+        "contents": {"med_kit": 20, "artillery": 3, "emp": 2, "spy": 1}
+    }
+}
+
+BULK_DISCOUNT_THRESHOLD = 10
+BULK_DISCOUNT_PERCENT = 0.10
+
+# Payment Models
+class PerkPurchaseRequest(BaseModel):
+    perk_type: str
+    quantity: int = 1
+    game_id: Optional[str] = None
+    origin_url: str
+
+class PackPurchaseRequest(BaseModel):
+    pack_type: str
+    origin_url: str
+
+def calculate_perk_price(perk_type: str, quantity: int) -> float:
+    if perk_type not in PERKS:
+        raise ValueError(f"Invalid perk type: {perk_type}")
+    base_price = PERKS[perk_type]["price"]
+    total = base_price * quantity
+    if quantity >= BULK_DISCOUNT_THRESHOLD:
+        total = total * (1 - BULK_DISCOUNT_PERCENT)
+    return round(total, 2)
+
+def get_stripe_checkout(request: Request) -> StripeCheckout:
+    api_key = os.environ.get('STRIPE_API_KEY')
+    if not api_key:
+        raise HTTPException(status_code=500, detail="Stripe not configured")
+    host_url = str(request.base_url).rstrip('/')
+    webhook_url = f"{host_url}/api/webhook/stripe"
+    return StripeCheckout(api_key=api_key, webhook_url=webhook_url)
+
+@api_router.get("/payments/catalog")
+async def get_payment_catalog():
+    """Get available perks and packs with prices"""
+    return {
+        "perks": PERKS,
+        "packs": PACKS,
+        "bulk_discount": {"threshold": BULK_DISCOUNT_THRESHOLD, "percent": BULK_DISCOUNT_PERCENT * 100},
+        "payment_methods": ["stripe"]
+    }
+
+@api_router.post("/payments/calculate-price")
+async def calculate_price_endpoint(perk_type: str, quantity: int):
+    """Calculate price for perks with discount"""
+    try:
+        price = calculate_perk_price(perk_type, quantity)
+        original = PERKS[perk_type]["price"] * quantity
+        discount_applied = quantity >= BULK_DISCOUNT_THRESHOLD
+        return {
+            "perk_type": perk_type,
+            "quantity": quantity,
+            "unit_price": PERKS[perk_type]["price"],
+            "original_total": round(original, 2),
+            "final_price": price,
+            "discount_applied": discount_applied,
+            "discount_percent": BULK_DISCOUNT_PERCENT * 100 if discount_applied else 0
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@api_router.post("/payments/stripe/perk/checkout")
+async def stripe_perk_checkout(purchase: PerkPurchaseRequest, request: Request, user: dict = Depends(get_current_user)):
+    """Create Stripe checkout for perk purchase"""
+    if purchase.perk_type not in PERKS:
+        raise HTTPException(status_code=400, detail="Invalid perk type")
+    
+    perk = PERKS[purchase.perk_type]
+    amount = calculate_perk_price(purchase.perk_type, purchase.quantity)
+    
+    stripe = get_stripe_checkout(request)
+    
+    success_url = f"{purchase.origin_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{purchase.origin_url}/payment/cancel"
+    
+    metadata = {
+        "type": "perk",
+        "perk_type": purchase.perk_type,
+        "quantity": str(purchase.quantity),
+        "game_id": purchase.game_id or "",
+        "user_id": user["id"]
+    }
+    
+    checkout_request = CheckoutSessionRequest(
+        amount=amount,
+        currency="usd",
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata=metadata
+    )
+    
+    session: CheckoutSessionResponse = await stripe.create_checkout_session(checkout_request)
+    
+    # Save transaction to DB
+    transaction = {
+        "id": str(uuid.uuid4()),
+        "session_id": session.session_id,
+        "user_id": user["id"],
+        "type": "perk",
+        "perk_type": purchase.perk_type,
+        "quantity": purchase.quantity,
+        "amount": amount,
+        "currency": "usd",
+        "status": "pending",
+        "payment_method": "stripe",
+        "game_id": purchase.game_id,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.payment_transactions.insert_one(transaction)
+    
+    return {
+        "checkout_url": session.url,
+        "session_id": session.session_id,
+        "amount": amount,
+        "perk": perk["name"],
+        "quantity": purchase.quantity
+    }
+
+@api_router.post("/payments/stripe/pack/checkout")
+async def stripe_pack_checkout(purchase: PackPurchaseRequest, request: Request, user: dict = Depends(get_current_user)):
+    """Create Stripe checkout for pack purchase"""
+    if purchase.pack_type not in PACKS:
+        raise HTTPException(status_code=400, detail="Invalid pack type")
+    
+    pack = PACKS[purchase.pack_type]
+    
+    # Check first-time only restriction
+    if pack.get("first_time_only"):
+        existing = await db.payment_transactions.find_one({
+            "user_id": user["id"],
+            "pack_type": purchase.pack_type,
+            "status": "paid"
+        })
+        if existing:
+            raise HTTPException(status_code=400, detail="Starter Pack can only be purchased once")
+    
+    amount = pack["price"]
+    stripe = get_stripe_checkout(request)
+    
+    success_url = f"{purchase.origin_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{purchase.origin_url}/payment/cancel"
+    
+    metadata = {
+        "type": "pack",
+        "pack_type": purchase.pack_type,
+        "user_id": user["id"]
+    }
+    
+    checkout_request = CheckoutSessionRequest(
+        amount=amount,
+        currency="usd",
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata=metadata
+    )
+    
+    session: CheckoutSessionResponse = await stripe.create_checkout_session(checkout_request)
+    
+    transaction = {
+        "id": str(uuid.uuid4()),
+        "session_id": session.session_id,
+        "user_id": user["id"],
+        "type": "pack",
+        "pack_type": purchase.pack_type,
+        "contents": pack["contents"],
+        "amount": amount,
+        "currency": "usd",
+        "status": "pending",
+        "payment_method": "stripe",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.payment_transactions.insert_one(transaction)
+    
+    return {
+        "checkout_url": session.url,
+        "session_id": session.session_id,
+        "amount": amount,
+        "pack": pack["name"],
+        "contents": pack["contents"]
+    }
+
+@api_router.get("/payments/stripe/status/{session_id}")
+async def stripe_payment_status(session_id: str, request: Request, user: dict = Depends(get_current_user)):
+    """Check Stripe payment status and fulfill if paid"""
+    stripe = get_stripe_checkout(request)
+    
+    try:
+        status: CheckoutStatusResponse = await stripe.get_checkout_status(session_id)
+        
+        # Update transaction in DB
+        transaction = await db.payment_transactions.find_one({"session_id": session_id})
+        
+        if transaction and status.payment_status == "paid" and transaction.get("status") != "paid":
+            # Fulfill the purchase - add to user inventory
+            await db.payment_transactions.update_one(
+                {"session_id": session_id},
+                {"$set": {"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat()}}
+            )
+            
+            # Add perks to user inventory
+            if transaction.get("type") == "perk":
+                perk_type = transaction.get("perk_type")
+                quantity = transaction.get("quantity", 1)
+                await db.users.update_one(
+                    {"id": transaction["user_id"]},
+                    {"$inc": {f"inventory.{perk_type}": quantity}}
+                )
+            elif transaction.get("type") == "pack":
+                contents = transaction.get("contents", {})
+                for perk_type, qty in contents.items():
+                    await db.users.update_one(
+                        {"id": transaction["user_id"]},
+                        {"$inc": {f"inventory.{perk_type}": qty}}
+                    )
+        
+        return {
+            "status": status.status,
+            "payment_status": status.payment_status,
+            "amount": status.amount_total / 100,
+            "currency": status.currency,
+            "metadata": status.metadata
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@api_router.get("/payments/inventory")
+async def get_user_inventory(user: dict = Depends(get_current_user)):
+    """Get current user's perk inventory"""
+    user_data = await db.users.find_one({"id": user["id"]}, {"_id": 0, "inventory": 1})
+    inventory = user_data.get("inventory", {}) if user_data else {}
+    
+    # Get purchase history
+    purchases = await db.payment_transactions.find(
+        {"user_id": user["id"], "status": "paid"},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(20).to_list(20)
+    
+    return {
+        "inventory": {
+            "med_kit": inventory.get("med_kit", 0),
+            "artillery": inventory.get("artillery", 0),
+            "emp": inventory.get("emp", 0),
+            "spy": inventory.get("spy", 0)
+        },
+        "purchases": purchases
+    }
+
+@api_router.post("/payments/use-perk/{game_id}")
+async def use_purchased_perk(game_id: str, perk_type: str, user: dict = Depends(get_current_user)):
+    """Use a purchased perk in a game (deduct from inventory)"""
+    if perk_type not in PERKS:
+        raise HTTPException(status_code=400, detail="Invalid perk type")
+    
+    # Check inventory
+    user_data = await db.users.find_one({"id": user["id"]})
+    inventory = user_data.get("inventory", {}) if user_data else {}
+    
+    if inventory.get(perk_type, 0) < 1:
+        raise HTTPException(status_code=400, detail=f"No {perk_type} in inventory")
+    
+    # Deduct from inventory
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$inc": {f"inventory.{perk_type}": -1}}
+    )
+    
+    return {"message": f"{perk_type} used", "remaining": inventory.get(perk_type, 0) - 1}
+
+@api_router.post("/webhook/stripe")
+async def stripe_webhook(request: Request):
+    """Handle Stripe webhooks"""
+    stripe = get_stripe_checkout(request)
+    body = await request.body()
+    signature = request.headers.get("Stripe-Signature")
+    
+    try:
+        webhook_response = await stripe.handle_webhook(body, signature)
+        
+        if webhook_response.payment_status == "paid":
+            # Update transaction
+            await db.payment_transactions.update_one(
+                {"session_id": webhook_response.session_id},
+                {"$set": {"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat()}}
+            )
+        
+        return {"status": "processed"}
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+        return {"status": "error"}
 
 # Include router
 app.include_router(api_router)
