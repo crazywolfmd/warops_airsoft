@@ -73,11 +73,11 @@ export default function CreateGamePage() {
   };
 
   const gameTypes = [
-    { value: 'ctf', label: 'Capture The Flag' },
-    { value: 'domination', label: 'Domination' },
-    { value: 'attack_defend', label: 'Attack / Defend' },
-    { value: 'sector_control', label: 'Sector Control' },
-    { value: 'custom', label: 'Custom Scenario' },
+    { value: 'ctf', label: 'Capture The Flag', description: 'Teams capture enemy flag' },
+    { value: 'domination', label: 'Domination', description: 'Teams control zones over time' },
+    { value: 'attack_defend', label: 'Attack / Defend', description: 'One faction attacks, another defends' },
+    { value: 'sector_control', label: 'Sector Control', description: 'Capture sectors progressively, points multiply!' },
+    { value: 'custom', label: 'Custom Scenario', description: 'Define custom rules' },
   ];
 
   return (
@@ -151,6 +151,20 @@ export default function CreateGamePage() {
                     <option key={type.value} value={type.value}>{type.label}</option>
                   ))}
                 </select>
+                <p className="text-xs text-text-disabled mt-1">
+                  {gameTypes.find(t => t.value === formData.game_type)?.description}
+                </p>
+                
+                {formData.game_type === 'sector_control' && (
+                  <div className="mt-3 p-3 bg-background border border-neutral/30">
+                    <p className="text-xs text-neutral font-heading mb-2">SECTOR CONTROL INFO</p>
+                    <p className="text-xs text-text-secondary">
+                      Map is divided into sectors. Teams start on opposite sides and progress by capturing 
+                      sectors. Each minute a captured sector awards base points × multiplier. 
+                      Configure sectors in the Map Editor after creating the game.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
 

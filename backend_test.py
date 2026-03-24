@@ -327,6 +327,147 @@ class GremlinsWarOpsAPITester:
         self.log_result("Player Analytics", success, 
                        f"Total players: {total_players}" if success else "Failed to get player analytics")
 
+    def test_sector_control_game_creation(self):
+        """Test creating a sector_control game type"""
+        if not self.admin_token:
+            self.log_result("Sector Control Game Creation", False, "No admin token")
+            return
+            
+        game_data = {
+            "name": "Operation Sector Storm",
+            "description": "Progressive sector control operation",
+            "game_type": "sector_control",
+            "start_time": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+            "duration_minutes": 120,
+            "factions": ["Alpha", "Bravo"],
+            "scoring_rules": {"sector_per_minute": 10, "elimination": 25},
+            "respawn_time_seconds": 45,
+            "center_lat": 51.505,
+            "center_lng": -0.09,
+            "zoom_level": 16
+        }
+        
+        success, data = self.make_request('POST', 'games', game_data, token=self.admin_token, expected_status=200)
+        if success and 'id' in data:
+            self.sector_game_id = data['id']
+        
+        self.log_result("Sector Control Game Creation", success, 
+                       f"Game: {data.get('name', 'N/A')} (Type: {data.get('game_type', 'N/A')})" if success else "Sector control game creation failed")
+
+    def test_zone_creation_with_sector_properties(self):
+        """Test creating zones with sector properties"""
+        if not self.admin_token or not hasattr(self, 'sector_game_id'):
+            self.log_result("Zone Creation with Sector Properties", False, "Missing admin token or sector game")
+            return
+            
+        zone_data = {
+            "name": "Sector Alpha-1",
+            "points": [
+                {"lat": 51.504, "lng": -0.091},
+                {"lat": 51.505, "lng": -0.091},
+                {"lat": 51.505, "lng": -0.089},
+                {"lat": 51.504, "lng": -0.089}
+            ],
+            "zone_type": "sector",
+            "faction": None,
+            "sector_index": 1,
+            "base_points": 15,
+            "multiplier": 1.5,
+            "neighbors": []
+        }
+        
+        success, data = self.make_request('POST', f'games/{self.sector_game_id}/zones', zone_data, token=self.admin_token, expected_status=200)
+        if success and 'id' in data:
+            self.zone_id = data['id']
+        
+        self.log_result("Zone Creation with Sector Properties", success, 
+                       f"Zone: {data.get('name', 'N/A')} (Multiplier: {data.get('multiplier', 'N/A')})" if success else "Zone creation with sector properties failed")
+
+    def test_zone_capture(self):
+        """Test zone capture functionality"""
+        if not self.token or not hasattr(self, 'sector_game_id') or not hasattr(self, 'zone_id'):
+            self.log_result("Zone Capture", False, "Missing token, sector game, or zone")
+            return
+            
+        # First join the sector control game
+        join_data = {
+            "team_id": self.team_id,
+            "faction": "Alpha"
+        }
+        success, _ = self.make_request('POST', f'games/{self.sector_game_id}/join', join_data, token=self.token)
+        if not success:
+            self.log_result("Zone Capture", False, "Failed to join sector game")
+            return
+            
+        # Start the sector control game
+        success, _ = self.make_request('POST', f'games/{self.sector_game_id}/start', token=self.admin_token)
+        if not success:
+            self.log_result("Zone Capture", False, "Failed to start sector game")
+            return
+            
+        capture_data = {
+            "zone_id": self.zone_id,
+            "faction": "Alpha"
+        }
+        
+        success, data = self.make_request('POST', f'games/{self.sector_game_id}/zones/{self.zone_id}/capture', capture_data, token=self.token)
+        self.log_result("Zone Capture", success, 
+                       f"Captured by: {data.get('faction', 'N/A')}" if success else "Zone capture failed")
+
+    def test_sector_scoring_calculation(self):
+        """Test sector scoring calculation"""
+        if not self.admin_token or not hasattr(self, 'sector_game_id'):
+            self.log_result("Sector Scoring Calculation", False, "Missing admin token or sector game")
+            return
+            
+        # Calculate sector scores (game should already be started from zone capture test)
+        success, data = self.make_request('POST', f'games/{self.sector_game_id}/calculate-sector-scores', token=self.admin_token)
+        self.log_result("Sector Scoring Calculation", success, 
+                       f"Points awarded: {data.get('points_awarded', {})}" if success else "Sector scoring calculation failed")
+
+    def test_player_elimination_and_respawn(self):
+        """Test player elimination and respawn tracking"""
+        if not self.token or not self.game_id:
+            self.log_result("Player Elimination and Respawn", False, "Missing token or game_id")
+            return
+            
+        # Test elimination
+        success, data = self.make_request('POST', f'games/{self.game_id}/player/eliminate', token=self.token)
+        respawn_seconds = data.get('respawn_seconds', 0) if success else 0
+        self.log_result("Player Elimination", success, 
+                       f"Respawn in: {respawn_seconds}s" if success else "Player elimination failed")
+        
+        # Wait a moment then test respawn (should fail due to cooldown)
+        success, data = self.make_request('POST', f'games/{self.game_id}/player/respawn', token=self.token, expected_status=400)
+        self.log_result("Player Respawn (Cooldown Check)", success, 
+                       "Correctly blocked early respawn" if success else "Respawn cooldown not working")
+
+    def test_broadcast_with_faction_filtering(self):
+        """Test broadcast system with faction filtering"""
+        if not self.admin_token or not self.game_id:
+            self.log_result("Broadcast with Faction Filtering", False, "Missing admin token or game_id")
+            return
+            
+        # Test global broadcast (GM)
+        global_broadcast = {
+            "text": "Global tactical update from Command",
+            "faction": None,
+            "sender_type": "admin"
+        }
+        success, data = self.make_request('POST', f'games/{self.game_id}/broadcast', global_broadcast, token=self.admin_token)
+        self.log_result("Global Broadcast (GM)", success, 
+                       f"Broadcast sent to: {data.get('faction', 'All')}" if success else "Global broadcast failed")
+        
+        # Test faction-specific broadcast
+        faction_broadcast = {
+            "text": "Alpha team tactical update",
+            "faction": "Alpha",
+            "sender_type": "admin"
+        }
+        success, data = self.make_request('POST', f'games/{self.game_id}/broadcast', faction_broadcast, token=self.admin_token)
+        self.log_result("Faction Broadcast (GM)", success, 
+                       f"Broadcast sent to: {data.get('faction', 'N/A')}" if success else "Faction broadcast failed")
+
     def run_all_tests(self):
         """Run all API tests"""
         print("🎯 GREMLINS WAROPS API TESTING SUITE")
@@ -358,6 +499,16 @@ class GremlinsWarOpsAPITester:
         # Admin functionality tests
         self.test_admin_command_center()
         self.test_analytics()
+        
+        # NEW FEATURES TESTING
+        print("\n🆕 TESTING NEW FEATURES")
+        print("-" * 30)
+        self.test_sector_control_game_creation()
+        self.test_zone_creation_with_sector_properties()
+        self.test_zone_capture()
+        self.test_sector_scoring_calculation()
+        self.test_player_elimination_and_respawn()
+        self.test_broadcast_with_faction_filtering()
         
         # Print summary
         print("=" * 50)

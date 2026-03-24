@@ -18,7 +18,11 @@ import {
   Users,
   Trophy,
   Clock,
-  Broadcast
+  Broadcast,
+  Skull,
+  Heart,
+  Stack,
+  MapTrifold
 } from '@phosphor-icons/react';
 import 'leaflet/dist/leaflet.css';
 
@@ -31,24 +35,44 @@ L.Icon.Default.mergeOptions({
 });
 
 // Custom marker icons
-const createIcon = (color) => L.divIcon({
+const createIcon = (color, size = 16) => L.divIcon({
   className: 'custom-marker',
   html: `<div style="
-    width: 16px; 
-    height: 16px; 
+    width: ${size}px; 
+    height: ${size}px; 
     background: ${color}; 
     border: 2px solid white; 
     border-radius: 50%;
     box-shadow: 0 0 10px ${color};
   "></div>`,
-  iconSize: [16, 16],
-  iconAnchor: [8, 8],
+  iconSize: [size, size],
+  iconAnchor: [size/2, size/2],
 });
 
 const allyIcon = createIcon('#3ba4ff');
 const enemyIcon = createIcon('#ff3b3b');
-const selfIcon = createIcon('#00ff9c');
-const poiIcon = createIcon('#ffd23b');
+const selfIcon = createIcon('#00ff9c', 20);
+const poiIcon = createIcon('#ffd23b', 14);
+const downIcon = createIcon('#666666', 14);
+
+// Map layer options
+const MAP_LAYERS = {
+  dark: {
+    name: 'Tactical',
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; CARTO'
+  },
+  satellite: {
+    name: 'Satellite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri'
+  },
+  street: {
+    name: 'Street',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap'
+  }
+};
 
 // Map center updater component
 function MapCenterUpdater({ center }) {
@@ -58,6 +82,17 @@ function MapCenterUpdater({ center }) {
       map.setView(center, map.getZoom());
     }
   }, [center, map]);
+  return null;
+}
+
+// Layer switcher component
+function LayerSwitcher({ currentLayer, onLayerChange }) {
+  const map = useMap();
+  
+  useEffect(() => {
+    // Update tile layer when currentLayer changes
+  }, [currentLayer, map]);
+  
   return null;
 }
 
@@ -74,9 +109,12 @@ export default function ActiveGamePage() {
   const [showSupport, setShowSupport] = useState(false);
   const [myPosition, setMyPosition] = useState(null);
   const [notifications, setNotifications] = useState([]);
+  const [mapLayer, setMapLayer] = useState('dark');
+  const [respawnCountdown, setRespawnCountdown] = useState(null);
   
   const pollInterval = useRef(null);
   const locationWatcher = useRef(null);
+  const respawnTimer = useRef(null);
 
   // Fetch game state
   const fetchGameState = useCallback(async () => {
@@ -88,7 +126,14 @@ export default function ActiveGamePage() {
       setGameState(stateRes.data);
       setPerksStatus(perksRes.data);
       
-      // Check for new events/broadcasts
+      // Update respawn countdown from server
+      if (stateRes.data.my_respawn_seconds !== null && stateRes.data.my_respawn_seconds > 0) {
+        setRespawnCountdown(stateRes.data.my_respawn_seconds);
+      } else if (stateRes.data.my_status === 'alive') {
+        setRespawnCountdown(null);
+      }
+      
+      // Check for new broadcasts
       const broadcasts = stateRes.data.events?.filter(e => e.type === 'broadcast') || [];
       if (broadcasts.length > 0) {
         const latestBroadcast = broadcasts[0];
@@ -115,7 +160,6 @@ export default function ActiveGamePage() {
         const { latitude, longitude } = position.coords;
         setMyPosition([latitude, longitude]);
         
-        // Update server
         try {
           await locationAPI.update(gameId, { game_id: gameId, lat: latitude, lng: longitude });
         } catch (err) {
@@ -127,6 +171,25 @@ export default function ActiveGamePage() {
     );
   }, [gameId]);
 
+  // Respawn countdown timer
+  useEffect(() => {
+    if (respawnCountdown !== null && respawnCountdown > 0) {
+      respawnTimer.current = setInterval(() => {
+        setRespawnCountdown(prev => {
+          if (prev <= 1) {
+            clearInterval(respawnTimer.current);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    
+    return () => {
+      if (respawnTimer.current) clearInterval(respawnTimer.current);
+    };
+  }, [respawnCountdown]);
+
   useEffect(() => {
     fetchGameState();
     startLocationTracking();
@@ -137,6 +200,7 @@ export default function ActiveGamePage() {
     return () => {
       if (pollInterval.current) clearInterval(pollInterval.current);
       if (locationWatcher.current) navigator.geolocation.clearWatch(locationWatcher.current);
+      if (respawnTimer.current) clearInterval(respawnTimer.current);
     };
   }, [fetchGameState, startLocationTracking]);
 
@@ -182,6 +246,33 @@ export default function ActiveGamePage() {
     }
   };
 
+  // Report elimination
+  const handleElimination = async () => {
+    try {
+      const res = await gameAPI.eliminate(gameId);
+      setRespawnCountdown(res.data.respawn_seconds);
+      setNotifications(prev => [{
+        id: Date.now(),
+        type: 'eliminated',
+        message: `You're down! Respawn in ${res.data.respawn_seconds}s`,
+        timestamp: new Date().toISOString(),
+      }, ...prev.slice(0, 4)]);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to report elimination');
+    }
+  };
+
+  // Respawn
+  const handleRespawn = async () => {
+    try {
+      await gameAPI.respawn(gameId);
+      setRespawnCountdown(null);
+      fetchGameState();
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Cannot respawn yet');
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
@@ -207,9 +298,11 @@ export default function ActiveGamePage() {
     );
   }
 
-  const { status, scores, pois, zones, players, missions, my_faction, support_requests } = gameState;
+  const { status, scores, pois, zones, players, missions, my_faction, my_status, sector_info, game_type } = gameState;
   const factionColors = getFactionColor(my_faction);
   const mapCenter = myPosition || [gameState.center_lat || 51.505, gameState.center_lng || -0.09];
+  const isDown = my_status === 'down';
+  const currentMapLayer = MAP_LAYERS[mapLayer];
 
   return (
     <div className="h-screen w-screen bg-background relative overflow-hidden" data-testid="active-game-page">
@@ -219,33 +312,47 @@ export default function ActiveGamePage() {
         zoom={17}
         className="h-full w-full z-0"
         zoomControl={false}
+        key={mapLayer} // Force re-render on layer change
       >
         <TileLayer
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-          attribution='&copy; <a href="https://carto.com/">CARTO</a>'
+          url={currentMapLayer.url}
+          attribution={currentMapLayer.attribution}
         />
         <MapCenterUpdater center={myPosition} />
         
         {/* Zones */}
-        {zones?.map((zone) => (
-          <Polygon
-            key={zone.id}
-            positions={zone.points.map(p => [p.lat, p.lng])}
-            pathOptions={{
-              color: zone.faction === my_faction ? '#3ba4ff' : '#ff3b3b',
-              fillColor: zone.faction === my_faction ? '#3ba4ff' : '#ff3b3b',
-              fillOpacity: 0.2,
-              weight: 2,
-            }}
-          >
-            <Popup>
-              <div className="text-sm">
-                <strong>{zone.name}</strong>
-                <p className="text-gray-500">{zone.zone_type}</p>
-              </div>
-            </Popup>
-          </Polygon>
-        ))}
+        {zones?.map((zone) => {
+          const isControlled = zone.controlled_by;
+          const zoneColor = zone.controlled_by === 'Alpha' ? '#3ba4ff' : 
+                           zone.controlled_by === 'Bravo' ? '#ff3b3b' : 
+                           zone.faction === my_faction ? '#3ba4ff' : '#ffd23b';
+          return (
+            <Polygon
+              key={zone.id}
+              positions={zone.points.map(p => [p.lat, p.lng])}
+              pathOptions={{
+                color: zoneColor,
+                fillColor: zoneColor,
+                fillOpacity: isControlled ? 0.3 : 0.1,
+                weight: zone.zone_type === 'sector' ? 3 : 2,
+                dashArray: zone.zone_type === 'sector' ? null : '5, 5'
+              }}
+            >
+              <Popup>
+                <div className="text-sm">
+                  <strong>{zone.name}</strong>
+                  {zone.zone_type === 'sector' && (
+                    <>
+                      <p className="text-gray-500">Sector • {zone.base_points} pts/min</p>
+                      {zone.multiplier > 1 && <p className="text-yellow-500">×{zone.multiplier} multiplier</p>}
+                      {zone.controlled_by && <p>Controlled by: {zone.controlled_by}</p>}
+                    </>
+                  )}
+                </div>
+              </Popup>
+            </Polygon>
+          );
+        })}
         
         {/* POIs */}
         {pois?.map((poi) => (
@@ -276,12 +383,16 @@ export default function ActiveGamePage() {
           if (!player.lat || !player.lng) return null;
           const isMe = player.user_id === user?.id;
           const isTeammate = player.is_teammate;
+          const playerIsDown = player.status === 'down';
+          
+          let icon = isMe ? selfIcon : (isTeammate ? allyIcon : enemyIcon);
+          if (playerIsDown && !isMe) icon = downIcon;
           
           return (
             <Marker
               key={player.user_id}
               position={[player.lat, player.lng]}
-              icon={isMe ? selfIcon : (isTeammate ? allyIcon : enemyIcon)}
+              icon={icon}
             >
               <Popup>
                 <div className="text-sm">
@@ -302,6 +413,33 @@ export default function ActiveGamePage() {
           </Marker>
         )}
       </MapContainer>
+
+      {/* Respawn Overlay */}
+      {isDown && (
+        <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center">
+          <div className="text-center">
+            <Skull size={64} className="mx-auto mb-4 text-enemy" />
+            <h2 className="font-heading text-2xl text-enemy mb-2">YOU'RE DOWN</h2>
+            {respawnCountdown !== null && respawnCountdown > 0 ? (
+              <>
+                <p className="text-text-secondary mb-4">Respawn in</p>
+                <div className="text-6xl font-heading text-primary mb-4">
+                  {formatCountdown(respawnCountdown)}
+                </div>
+              </>
+            ) : (
+              <button
+                onClick={handleRespawn}
+                className="glow-btn px-8 py-4 text-lg flex items-center gap-2 mx-auto"
+                data-testid="respawn-btn"
+              >
+                <Heart size={24} />
+                RESPAWN
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* HUD Overlay - Top */}
       <div className="hud-overlay top-0 left-0 right-0 p-4">
@@ -340,6 +478,9 @@ export default function ActiveGamePage() {
                 <div className="flex items-center gap-2">
                   <Broadcast size={16} className="text-primary" />
                   <span className="text-sm">{notif.message}</span>
+                  {notif.sender_callsign && (
+                    <span className="text-xs text-text-secondary">— {notif.sender_callsign}</span>
+                  )}
                 </div>
               </div>
             ))}
@@ -365,9 +506,29 @@ export default function ActiveGamePage() {
             </div>
           </div>
         )}
+        
+        {/* Sector Info for sector_control games */}
+        {game_type === 'sector_control' && sector_info && (
+          <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md mt-2">
+            <h3 className="font-heading text-xs text-neutral mb-2 flex items-center gap-2">
+              <Stack size={14} />
+              SECTOR CONTROL
+            </h3>
+            <div className="space-y-1 text-xs">
+              {Object.entries(sector_info.controlled_sectors || {}).map(([faction, sectors]) => {
+                const colors = getFactionColor(faction);
+                return (
+                  <div key={faction} className={`${colors.text}`}>
+                    {faction}: {sectors.length} sector{sectors.length !== 1 ? 's' : ''}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* HUD Overlay - Right Side (Scores) */}
+      {/* HUD Overlay - Right Side (Scores + Map Layer) */}
       <div className="hud-overlay top-24 right-4">
         <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md">
           <h3 className="font-heading text-xs text-text-secondary mb-2 flex items-center gap-2">
@@ -386,6 +547,23 @@ export default function ActiveGamePage() {
             })}
           </div>
         </div>
+        
+        {/* Map Layer Toggle */}
+        <div className="tactical-panel p-2 bg-panels/80 backdrop-blur-md mt-2">
+          <button
+            onClick={() => {
+              const layers = Object.keys(MAP_LAYERS);
+              const currentIndex = layers.indexOf(mapLayer);
+              const nextIndex = (currentIndex + 1) % layers.length;
+              setMapLayer(layers[nextIndex]);
+            }}
+            className="flex items-center gap-2 text-xs w-full justify-center hover:text-primary transition-colors"
+            data-testid="map-layer-toggle"
+          >
+            <MapTrifold size={16} />
+            <span>{currentMapLayer.name}</span>
+          </button>
+        </div>
       </div>
 
       {/* HUD Overlay - Bottom (Controls) */}
@@ -395,7 +573,8 @@ export default function ActiveGamePage() {
           <div className="flex flex-col gap-2">
             <button
               onClick={() => setShowSupport(true)}
-              className="glow-btn glow-btn-danger w-14 h-14 flex items-center justify-center"
+              disabled={isDown}
+              className="glow-btn glow-btn-danger w-14 h-14 flex items-center justify-center disabled:opacity-50"
               data-testid="call-support-btn"
             >
               <Phone size={24} />
@@ -403,29 +582,57 @@ export default function ActiveGamePage() {
             <span className="text-xs text-center text-text-secondary">SUPPORT</span>
           </div>
 
-          {/* Center info */}
-          <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md flex-1 max-w-xs">
-            <div className="flex items-center justify-around text-center">
-              <div>
-                <MapPin size={16} className="mx-auto text-primary mb-1" />
-                <p className="text-xs text-text-secondary">
-                  {myPosition ? `${myPosition[0].toFixed(4)}, ${myPosition[1].toFixed(4)}` : 'NO GPS'}
-                </p>
-              </div>
-              <div className="border-l border-white/10 pl-4">
-                <Users size={16} className="mx-auto text-ally mb-1" />
-                <p className="text-xs text-text-secondary">
-                  {players?.filter(p => p.is_teammate).length || 0} ALLIES
-                </p>
+          {/* Center info + Elimination button */}
+          <div className="flex flex-col items-center gap-2">
+            <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md">
+              <div className="flex items-center justify-around text-center gap-6">
+                <div>
+                  <MapPin size={16} className="mx-auto text-primary mb-1" />
+                  <p className="text-xs text-text-secondary">
+                    {myPosition ? `${myPosition[0].toFixed(4)}, ${myPosition[1].toFixed(4)}` : 'NO GPS'}
+                  </p>
+                </div>
+                <div className="border-l border-white/10 pl-4">
+                  <Users size={16} className="mx-auto text-ally mb-1" />
+                  <p className="text-xs text-text-secondary">
+                    {players?.filter(p => p.is_teammate).length || 0} ALLIES
+                  </p>
+                </div>
+                <div className="border-l border-white/10 pl-4">
+                  {isDown ? (
+                    <>
+                      <Skull size={16} className="mx-auto text-enemy mb-1" />
+                      <p className="text-xs text-enemy">DOWN</p>
+                    </>
+                  ) : (
+                    <>
+                      <Heart size={16} className="mx-auto text-primary mb-1" />
+                      <p className="text-xs text-primary">ALIVE</p>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
+            
+            {/* Elimination button - only show when alive */}
+            {!isDown && (
+              <button
+                onClick={handleElimination}
+                className="glow-btn glow-btn-danger px-4 py-2 text-xs flex items-center gap-2"
+                data-testid="report-elimination-btn"
+              >
+                <Skull size={16} />
+                I'M HIT
+              </button>
+            )}
           </div>
 
           {/* Perks button */}
           <div className="flex flex-col gap-2">
             <button
               onClick={() => setShowPerks(true)}
-              className="glow-btn w-14 h-14 flex items-center justify-center"
+              disabled={isDown}
+              className="glow-btn w-14 h-14 flex items-center justify-center disabled:opacity-50"
               data-testid="perks-btn"
             >
               <Lightning size={24} />

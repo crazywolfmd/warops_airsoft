@@ -65,6 +65,9 @@ export const gameAPI = {
   updateScore: (id, faction, points) => api.post(`/games/${id}/score`, null, { params: { faction, points } }),
   broadcast: (id, data) => api.post(`/games/${id}/broadcast`, data),
   spawnSupplyDrop: (id, data) => api.post(`/games/${id}/supply-drop`, data),
+  eliminate: (id) => api.post(`/games/${id}/player/eliminate`),
+  respawn: (id) => api.post(`/games/${id}/player/respawn`),
+  calculateSectorScores: (id) => api.post(`/games/${id}/calculate-sector-scores`),
 };
 
 // POI & Zone APIs
@@ -72,7 +75,9 @@ export const mapAPI = {
   addPOI: (gameId, data) => api.post(`/games/${gameId}/pois`, data),
   removePOI: (gameId, poiId) => api.delete(`/games/${gameId}/pois/${poiId}`),
   addZone: (gameId, data) => api.post(`/games/${gameId}/zones`, data),
+  updateZone: (gameId, zoneId, data) => api.put(`/games/${gameId}/zones/${zoneId}`, data),
   removeZone: (gameId, zoneId) => api.delete(`/games/${gameId}/zones/${zoneId}`),
+  captureZone: (gameId, zoneId, data) => api.post(`/games/${gameId}/zones/${zoneId}/capture`, data),
 };
 
 // Mission APIs

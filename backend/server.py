@@ -96,8 +96,12 @@ class POICreate(BaseModel):
 class ZoneCreate(BaseModel):
     name: str
     points: List[Dict[str, float]]  # [{lat, lng}, ...]
-    zone_type: str  # capture, restricted, spawn
+    zone_type: str  # capture, restricted, spawn, sector
     faction: Optional[str] = None
+    sector_index: Optional[int] = None  # For sector_control game type
+    base_points: int = 10  # Points per minute when captured
+    multiplier: float = 1.0  # Score multiplier based on sector position
+    neighbors: List[str] = []  # IDs of neighboring zones
 
 class GameCreate(BaseModel):
     name: str
@@ -189,6 +193,22 @@ class LocationUpdate(BaseModel):
 # Game Join
 class GameJoin(BaseModel):
     team_id: str
+    faction: str
+
+# Player Status Update (for respawn tracking)
+class PlayerStatusUpdate(BaseModel):
+    status: str  # alive, down, respawning
+    respawn_time: Optional[str] = None  # ISO datetime when player will respawn
+
+# Broadcast Message (Global or Team Lead)
+class BroadcastMessage(BaseModel):
+    text: str
+    faction: Optional[str] = None  # None = global (GM only)
+    sender_type: str = "admin"  # admin (GM) or team_leader
+
+# Zone Capture
+class ZoneCapture(BaseModel):
+    zone_id: str
     faction: str
 
 # ============== AUTH HELPERS ==============
@@ -402,7 +422,10 @@ async def join_game(game_id: str, join: GameJoin, user: dict = Depends(get_curre
         "lat": game["center_lat"],
         "lng": game["center_lng"],
         "perks_used": {},
-        "last_perk_time": {}
+        "last_perk_time": {},
+        "respawn_at": None,  # ISO datetime when player can respawn
+        "deaths": 0,
+        "eliminations": 0
     }
     
     await db.games.update_one(
@@ -413,6 +436,75 @@ async def join_game(game_id: str, join: GameJoin, user: dict = Depends(get_curre
         }
     )
     return {"message": "Joined game successfully", "faction": join.faction}
+
+@api_router.post("/games/{game_id}/player/eliminate")
+async def eliminate_player(game_id: str, user: dict = Depends(get_current_user)):
+    """Player reports their own elimination"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    respawn_seconds = game.get("respawn_time_seconds", 30)
+    respawn_at = (datetime.now(timezone.utc) + timedelta(seconds=respawn_seconds)).isoformat()
+    
+    await db.games.update_one(
+        {"id": game_id},
+        {
+            "$set": {
+                f"players.{user['id']}.status": "down",
+                f"players.{user['id']}.respawn_at": respawn_at
+            },
+            "$inc": {f"players.{user['id']}.deaths": 1}
+        }
+    )
+    
+    return {
+        "message": "Elimination recorded",
+        "respawn_at": respawn_at,
+        "respawn_seconds": respawn_seconds
+    }
+
+@api_router.post("/games/{game_id}/player/respawn")
+async def respawn_player(game_id: str, user: dict = Depends(get_current_user)):
+    """Player respawns after waiting the required time"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    if player.get("status") != "down":
+        raise HTTPException(status_code=400, detail="Player is not down")
+    
+    # Check if respawn time has passed
+    respawn_at = player.get("respawn_at")
+    if respawn_at:
+        respawn_time = datetime.fromisoformat(respawn_at)
+        if datetime.now(timezone.utc) < respawn_time:
+            remaining = (respawn_time - datetime.now(timezone.utc)).total_seconds()
+            raise HTTPException(status_code=400, detail=f"Must wait {int(remaining)} more seconds")
+    
+    await db.games.update_one(
+        {"id": game_id},
+        {
+            "$set": {
+                f"players.{user['id']}.status": "alive",
+                f"players.{user['id']}.respawn_at": None
+            }
+        }
+    )
+    
+    return {"message": "Respawned successfully"}
 
 @api_router.post("/games/{game_id}/start")
 async def start_game(game_id: str, user: dict = Depends(require_admin)):
@@ -485,10 +577,86 @@ async def add_zone(game_id: str, zone: ZoneCreate, user: dict = Depends(require_
         "points": zone.points,
         "zone_type": zone.zone_type,
         "faction": zone.faction,
-        "controlled_by": None
+        "controlled_by": None,
+        "sector_index": zone.sector_index,
+        "base_points": zone.base_points,
+        "multiplier": zone.multiplier,
+        "neighbors": zone.neighbors,
+        "capture_start_time": None,
+        "capture_history": []  # Track capture events
     }
     await db.games.update_one({"id": game_id}, {"$push": {"zones": zone_doc}})
     return zone_doc
+
+@api_router.put("/games/{game_id}/zones/{zone_id}")
+async def update_zone(game_id: str, zone_id: str, zone: ZoneCreate, user: dict = Depends(require_admin)):
+    """Update a zone's properties"""
+    update_fields = {
+        "zones.$.name": zone.name,
+        "zones.$.points": zone.points,
+        "zones.$.zone_type": zone.zone_type,
+        "zones.$.faction": zone.faction,
+        "zones.$.sector_index": zone.sector_index,
+        "zones.$.base_points": zone.base_points,
+        "zones.$.multiplier": zone.multiplier,
+        "zones.$.neighbors": zone.neighbors
+    }
+    await db.games.update_one(
+        {"id": game_id, "zones.id": zone_id},
+        {"$set": update_fields}
+    )
+    return {"message": "Zone updated"}
+
+@api_router.post("/games/{game_id}/zones/{zone_id}/capture")
+async def capture_zone(game_id: str, zone_id: str, capture: ZoneCapture, user: dict = Depends(get_current_user)):
+    """Record a zone capture by a faction"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    # Check if user is in the game and has permission
+    player = game.get("players", {}).get(user["id"])
+    is_admin = user.get("role") == "admin"
+    is_team_leader = user.get("role") == "team_leader"
+    
+    if not is_admin and not is_team_leader and not player:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    
+    now = datetime.now(timezone.utc).isoformat()
+    
+    # Update the zone's controlled_by status
+    await db.games.update_one(
+        {"id": game_id, "zones.id": zone_id},
+        {
+            "$set": {
+                "zones.$.controlled_by": capture.faction,
+                "zones.$.capture_start_time": now
+            },
+            "$push": {
+                "zones.$.capture_history": {
+                    "faction": capture.faction,
+                    "captured_at": now,
+                    "captured_by": user["id"]
+                }
+            }
+        }
+    )
+    
+    # Log the event
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "zone_capture",
+        "zone_id": zone_id,
+        "faction": capture.faction,
+        "captured_by": user["id"],
+        "timestamp": now
+    }
+    await db.game_events.insert_one(event)
+    
+    return {"message": "Zone captured", "faction": capture.faction}
 
 @api_router.delete("/games/{game_id}/zones/{zone_id}")
 async def remove_zone(game_id: str, zone_id: str, user: dict = Depends(require_admin)):
@@ -691,11 +859,26 @@ async def get_game_state(game_id: str, user: dict = Depends(get_current_user)):
     player = game.get("players", {}).get(user["id"])
     player_faction = player.get("faction") if player else None
     
-    # Get recent events
-    events = await db.game_events.find(
-        {"game_id": game_id},
-        {"_id": 0}
-    ).sort("timestamp", -1).limit(20).to_list(20)
+    # Calculate respawn countdown for current player
+    my_respawn_seconds = None
+    if player and player.get("status") == "down" and player.get("respawn_at"):
+        respawn_time = datetime.fromisoformat(player["respawn_at"])
+        remaining = (respawn_time - datetime.now(timezone.utc)).total_seconds()
+        my_respawn_seconds = max(0, int(remaining))
+    
+    # Get recent events (filter by faction for team broadcasts)
+    events_query = {"game_id": game_id}
+    all_events = await db.game_events.find(events_query, {"_id": 0}).sort("timestamp", -1).limit(30).to_list(30)
+    
+    # Filter broadcasts - show global (faction=None) and own faction broadcasts
+    filtered_events = []
+    for event in all_events:
+        if event.get("type") == "broadcast":
+            event_faction = event.get("faction")
+            if event_faction is None or event_faction == player_faction:
+                filtered_events.append(event)
+        else:
+            filtered_events.append(event)
     
     # Get active missions for player's faction
     missions = await db.missions.find(
@@ -720,8 +903,28 @@ async def get_game_state(game_id: str, user: dict = Depends(get_current_user)):
                 "lat": pdata.get("lat"),
                 "lng": pdata.get("lng"),
                 "status": pdata.get("status"),
-                "is_teammate": pdata.get("faction") == player_faction
+                "is_teammate": pdata.get("faction") == player_faction,
+                "respawn_at": pdata.get("respawn_at") if visible else None
             })
+    
+    # Calculate sector scores for sector_control games
+    sector_info = None
+    if game.get("game_type") == "sector_control":
+        sector_info = {
+            "controlled_sectors": {},
+            "next_scoring": None
+        }
+        for zone in game.get("zones", []):
+            if zone.get("zone_type") == "sector" and zone.get("controlled_by"):
+                faction = zone["controlled_by"]
+                if faction not in sector_info["controlled_sectors"]:
+                    sector_info["controlled_sectors"][faction] = []
+                sector_info["controlled_sectors"][faction].append({
+                    "zone_id": zone["id"],
+                    "name": zone["name"],
+                    "multiplier": zone.get("multiplier", 1.0),
+                    "base_points": zone.get("base_points", 10)
+                })
     
     return {
         "status": game["status"],
@@ -729,10 +932,15 @@ async def get_game_state(game_id: str, user: dict = Depends(get_current_user)):
         "pois": game.get("pois", []),
         "zones": game.get("zones", []),
         "players": player_positions,
-        "events": events,
+        "events": filtered_events[:20],
         "missions": missions,
         "support_requests": support,
-        "my_faction": player_faction
+        "my_faction": player_faction,
+        "my_status": player.get("status") if player else None,
+        "my_respawn_seconds": my_respawn_seconds,
+        "respawn_time_seconds": game.get("respawn_time_seconds", 30),
+        "sector_info": sector_info,
+        "game_type": game.get("game_type")
     }
 
 @api_router.get("/games/{game_id}/admin-state")
@@ -776,17 +984,43 @@ async def update_score(game_id: str, faction: str, points: int, user: dict = Dep
     return {"message": "Score updated"}
 
 @api_router.post("/games/{game_id}/broadcast")
-async def broadcast_message(game_id: str, message: dict, user: dict = Depends(require_admin)):
+async def broadcast_message(game_id: str, message: BroadcastMessage, user: dict = Depends(get_current_user)):
+    """Send broadcast - Global (admin/GM only) or Team (team_leader to their faction)"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    is_admin = user.get("role") == "admin"
+    is_team_leader = user.get("role") == "team_leader"
+    player = game.get("players", {}).get(user["id"])
+    
+    # Determine sender type and validate permissions
+    if message.sender_type == "admin":
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="Only admins can send global broadcasts")
+        faction = message.faction  # Can be None (all) or specific faction
+    elif message.sender_type == "team_leader":
+        if not is_team_leader and not is_admin:
+            raise HTTPException(status_code=403, detail="Only team leaders can send team broadcasts")
+        if not player:
+            raise HTTPException(status_code=400, detail="Not in this game")
+        faction = player.get("faction")  # Team leaders can only broadcast to their faction
+    else:
+        raise HTTPException(status_code=400, detail="Invalid sender_type")
+    
     event = {
         "id": str(uuid.uuid4()),
         "game_id": game_id,
         "type": "broadcast",
-        "message": message.get("text"),
-        "faction": message.get("faction"),  # None = all
+        "message": message.text,
+        "faction": faction,
+        "sender_type": message.sender_type,
+        "sender_id": user["id"],
+        "sender_callsign": user.get("callsign", "Unknown"),
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
     await db.game_events.insert_one(event)
-    return {"message": "Broadcast sent", "event_id": event["id"]}
+    return {"message": "Broadcast sent", "event_id": event["id"], "faction": faction}
 
 @api_router.post("/games/{game_id}/supply-drop")
 async def spawn_supply_drop(game_id: str, location: dict, user: dict = Depends(require_admin)):
@@ -814,6 +1048,50 @@ async def spawn_supply_drop(game_id: str, location: dict, user: dict = Depends(r
     }
     await db.game_events.insert_one(event)
     return {"message": "Supply drop spawned", "poi": poi_doc}
+
+@api_router.post("/games/{game_id}/calculate-sector-scores")
+async def calculate_sector_scores(game_id: str, user: dict = Depends(require_admin)):
+    """Calculate and apply scores based on controlled sectors. Call periodically (e.g., every minute)"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    if game.get("game_type") != "sector_control":
+        raise HTTPException(status_code=400, detail="Not a sector control game")
+    
+    # Calculate points for each faction based on controlled sectors
+    faction_points = {}
+    for zone in game.get("zones", []):
+        if zone.get("zone_type") == "sector" and zone.get("controlled_by"):
+            faction = zone["controlled_by"]
+            base_points = zone.get("base_points", 10)
+            multiplier = zone.get("multiplier", 1.0)
+            points = int(base_points * multiplier)
+            
+            if faction not in faction_points:
+                faction_points[faction] = 0
+            faction_points[faction] += points
+    
+    # Apply points to game scores
+    update_ops = {}
+    for faction, points in faction_points.items():
+        update_ops[f"scores.{faction}"] = points
+    
+    if update_ops:
+        await db.games.update_one({"id": game_id}, {"$inc": update_ops})
+    
+    # Log the scoring event
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "sector_scoring",
+        "points_awarded": faction_points,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
+    return {"message": "Sector scores calculated", "points_awarded": faction_points}
 
 # ============== ANALYTICS ROUTES ==============
 

@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { gameAPI, missionAPI, supportAPI, mapAPI } from '../lib/api';
 import { formatCountdown, getFactionColor } from '../lib/utils';
-import { MapContainer, TileLayer, Marker, Circle, Polygon, useMapEvents, Popup } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Circle, Polygon, useMapEvents, Popup, Polyline } from 'react-leaflet';
 import L from 'leaflet';
 import { 
   CaretLeft,
@@ -20,7 +20,12 @@ import {
   FirstAidKit,
   Check,
   X,
-  Warning
+  Warning,
+  Polygon as PolygonIcon,
+  Trash,
+  PencilSimple,
+  Stack,
+  MapTrifold
 } from '@phosphor-icons/react';
 import 'leaflet/dist/leaflet.css';
 
@@ -39,10 +44,23 @@ const poiIcon = L.divIcon({
   iconAnchor: [6, 6],
 });
 
-// Click handler component for map
-function MapClickHandler({ onMapClick }) {
+// Map layers
+const MAP_LAYERS = {
+  dark: { name: 'Tactical', url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png' },
+  satellite: { name: 'Satellite', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' },
+  street: { name: 'Street', url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png' }
+};
+
+// Click handler for map
+function MapClickHandler({ onMapClick, isDrawing, drawingPoints, setDrawingPoints }) {
   useMapEvents({
-    click: (e) => onMapClick(e.latlng),
+    click: (e) => {
+      if (isDrawing) {
+        setDrawingPoints(prev => [...prev, { lat: e.latlng.lat, lng: e.latlng.lng }]);
+      } else {
+        onMapClick(e.latlng);
+      }
+    },
   });
   return null;
 }
@@ -50,17 +68,32 @@ function MapClickHandler({ onMapClick }) {
 export default function AdminCommandPage() {
   const { gameId } = useParams();
   const navigate = useNavigate();
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
   
   const [gameState, setGameState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
+  const [mapLayer, setMapLayer] = useState('dark');
+  
+  // Zone drawing state
+  const [isDrawingZone, setIsDrawingZone] = useState(false);
+  const [drawingPoints, setDrawingPoints] = useState([]);
   
   // Forms
   const [broadcastText, setBroadcastText] = useState('');
   const [broadcastFaction, setBroadcastFaction] = useState('');
   const [missionForm, setMissionForm] = useState({ title: '', description: '', faction: '', points: 100 });
   const [poiForm, setPoiForm] = useState({ type: 'objective', name: '', lat: 0, lng: 0, radius: 15 });
+  const [zoneForm, setZoneForm] = useState({ 
+    name: '', 
+    zone_type: 'capture', 
+    faction: '',
+    sector_index: 0,
+    base_points: 10,
+    multiplier: 1.0
+  });
+
+  const scoringInterval = useRef(null);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -69,13 +102,27 @@ export default function AdminCommandPage() {
     }
     fetchGameState();
     const interval = setInterval(fetchGameState, 3000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (scoringInterval.current) clearInterval(scoringInterval.current);
+    };
   }, [isAdmin, gameId, navigate]);
 
   const fetchGameState = async () => {
     try {
       const res = await gameAPI.getAdminState(gameId);
       setGameState(res.data);
+      
+      // Start sector scoring interval for active sector_control games
+      if (res.data.status === 'active' && res.data.game_type === 'sector_control' && !scoringInterval.current) {
+        scoringInterval.current = setInterval(async () => {
+          try {
+            await gameAPI.calculateSectorScores(gameId);
+          } catch (err) {
+            console.error('Sector scoring failed:', err);
+          }
+        }, 60000); // Every minute
+      }
     } catch (err) {
       console.error('Failed to fetch game state:', err);
     } finally {
@@ -91,6 +138,10 @@ export default function AdminCommandPage() {
       else if (action === 'end') {
         if (!window.confirm('End this game?')) return;
         await gameAPI.end(gameId);
+        if (scoringInterval.current) {
+          clearInterval(scoringInterval.current);
+          scoringInterval.current = null;
+        }
       }
       fetchGameState();
     } catch (err) {
@@ -103,7 +154,8 @@ export default function AdminCommandPage() {
     try {
       await gameAPI.broadcast(gameId, { 
         text: broadcastText, 
-        faction: broadcastFaction || null 
+        faction: broadcastFaction || null,
+        sender_type: 'admin'
       });
       setBroadcastText('');
       setBroadcastFaction('');
@@ -165,6 +217,56 @@ export default function AdminCommandPage() {
     }
   };
 
+  // Zone drawing functions
+  const startDrawingZone = () => {
+    setIsDrawingZone(true);
+    setDrawingPoints([]);
+  };
+
+  const cancelDrawingZone = () => {
+    setIsDrawingZone(false);
+    setDrawingPoints([]);
+  };
+
+  const finishDrawingZone = async () => {
+    if (drawingPoints.length < 3) {
+      alert('A zone needs at least 3 points');
+      return;
+    }
+    if (!zoneForm.name.trim()) {
+      alert('Please enter a zone name');
+      return;
+    }
+    
+    try {
+      await mapAPI.addZone(gameId, {
+        name: zoneForm.name,
+        points: drawingPoints,
+        zone_type: zoneForm.zone_type,
+        faction: zoneForm.faction || null,
+        sector_index: zoneForm.zone_type === 'sector' ? zoneForm.sector_index : null,
+        base_points: zoneForm.base_points,
+        multiplier: zoneForm.multiplier,
+        neighbors: []
+      });
+      setIsDrawingZone(false);
+      setDrawingPoints([]);
+      setZoneForm({ name: '', zone_type: 'capture', faction: '', sector_index: 0, base_points: 10, multiplier: 1.0 });
+      fetchGameState();
+    } catch (err) {
+      alert('Failed to create zone');
+    }
+  };
+
+  const handleCaptureZone = async (zoneId, faction) => {
+    try {
+      await mapAPI.captureZone(gameId, zoneId, { zone_id: zoneId, faction });
+      fetchGameState();
+    } catch (err) {
+      alert('Failed to capture zone');
+    }
+  };
+
   if (loading || !gameState) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
@@ -173,9 +275,10 @@ export default function AdminCommandPage() {
     );
   }
 
-  const { status, scores, pois, zones, players_full, events, all_missions, all_support, factions } = gameState;
+  const { status, scores, pois, zones, players_full, events, all_missions, all_support, factions, game_type } = gameState;
   const mapCenter = [gameState.center_lat || 51.505, gameState.center_lng || -0.09];
   const pendingSupport = all_support?.filter(s => s.status === 'pending') || [];
+  const currentMapLayer = MAP_LAYERS[mapLayer];
 
   return (
     <div className="min-h-screen bg-background" data-testid="admin-command-page">
@@ -193,6 +296,9 @@ export default function AdminCommandPage() {
             <span className={`px-3 py-1 text-xs font-heading ${status === 'active' ? 'text-primary' : 'text-neutral'}`}>
               {status?.toUpperCase()}
             </span>
+            {game_type === 'sector_control' && (
+              <span className="px-2 py-1 text-xs bg-neutral/20 text-neutral">SECTOR</span>
+            )}
             {status === 'scheduled' && (
               <button onClick={() => handleGameAction('start')} className="glow-btn px-3 py-1 text-xs" data-testid="start-game-btn">
                 <Play size={14} />
@@ -225,24 +331,82 @@ export default function AdminCommandPage() {
       <div className="flex h-[calc(100vh-48px)]">
         {/* Map */}
         <div className="flex-1 relative">
-          <MapContainer center={mapCenter} zoom={16} className="h-full w-full">
-            <TileLayer
-              url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-              attribution='&copy; CARTO'
+          <MapContainer center={mapCenter} zoom={16} className="h-full w-full" key={mapLayer}>
+            <TileLayer url={currentMapLayer.url} attribution="&copy; CARTO" />
+            <MapClickHandler 
+              onMapClick={handleMapClick} 
+              isDrawing={isDrawingZone}
+              drawingPoints={drawingPoints}
+              setDrawingPoints={setDrawingPoints}
             />
-            <MapClickHandler onMapClick={handleMapClick} />
             
             {/* Zones */}
-            {zones?.map((zone) => (
-              <Polygon
-                key={zone.id}
-                positions={zone.points.map(p => [p.lat, p.lng])}
-                pathOptions={{
-                  color: zone.faction === 'Alpha' ? '#3ba4ff' : '#ff3b3b',
-                  fillOpacity: 0.2,
-                }}
-              />
-            ))}
+            {zones?.map((zone) => {
+              const zoneColor = zone.controlled_by === 'Alpha' ? '#3ba4ff' : 
+                               zone.controlled_by === 'Bravo' ? '#ff3b3b' : 
+                               zone.faction === 'Alpha' ? '#3ba4ff' :
+                               zone.faction === 'Bravo' ? '#ff3b3b' : '#ffd23b';
+              return (
+                <Polygon
+                  key={zone.id}
+                  positions={zone.points.map(p => [p.lat, p.lng])}
+                  pathOptions={{
+                    color: zoneColor,
+                    fillOpacity: zone.controlled_by ? 0.4 : 0.2,
+                    weight: zone.zone_type === 'sector' ? 3 : 2
+                  }}
+                >
+                  <Popup>
+                    <div className="text-sm space-y-2">
+                      <strong>{zone.name}</strong>
+                      <p className="text-gray-500">{zone.zone_type}</p>
+                      {zone.zone_type === 'sector' && (
+                        <>
+                          <p>Base: {zone.base_points} pts/min</p>
+                          <p>Multiplier: ×{zone.multiplier}</p>
+                        </>
+                      )}
+                      <p>Controlled: {zone.controlled_by || 'None'}</p>
+                      <div className="flex gap-1 mt-2">
+                        {factions?.map(f => (
+                          <button
+                            key={f}
+                            onClick={() => handleCaptureZone(zone.id, f)}
+                            className={`px-2 py-1 text-xs ${f === 'Alpha' ? 'bg-ally/20 text-ally' : 'bg-enemy/20 text-enemy'}`}
+                          >
+                            {f}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </Popup>
+                </Polygon>
+              );
+            })}
+            
+            {/* Drawing preview */}
+            {isDrawingZone && drawingPoints.length > 0 && (
+              <>
+                <Polyline
+                  positions={drawingPoints.map(p => [p.lat, p.lng])}
+                  pathOptions={{ color: '#00ff9c', weight: 2, dashArray: '5, 5' }}
+                />
+                {drawingPoints.length > 2 && (
+                  <Polygon
+                    positions={drawingPoints.map(p => [p.lat, p.lng])}
+                    pathOptions={{ color: '#00ff9c', fillOpacity: 0.2 }}
+                  />
+                )}
+                {drawingPoints.map((point, idx) => (
+                  <Circle
+                    key={idx}
+                    center={[point.lat, point.lng]}
+                    radius={3}
+                    pathOptions={{ color: '#00ff9c', fillColor: '#00ff9c', fillOpacity: 1 }}
+                  />
+                ))}
+              </>
+            )}
             
             {/* POIs */}
             {pois?.map((poi) => (
@@ -262,22 +426,26 @@ export default function AdminCommandPage() {
             {players_full?.map((player) => {
               if (!player.lat || !player.lng) return null;
               const color = player.faction === 'Alpha' ? '#3ba4ff' : '#ff3b3b';
+              const isDown = player.status === 'down';
               return (
                 <Marker
                   key={player.user_id}
                   position={[player.lat, player.lng]}
-                  icon={createPlayerIcon(color)}
+                  icon={createPlayerIcon(isDown ? '#666666' : color)}
                 >
                   <Popup>
                     <strong>{player.callsign}</strong><br/>
                     {player.faction} - {player.status}
+                    {isDown && player.respawn_at && (
+                      <><br/>Respawning...</>
+                    )}
                   </Popup>
                 </Marker>
               );
             })}
             
-            {/* Click marker */}
-            {poiForm.lat && poiForm.lng && poiForm.lat !== 0 && (
+            {/* Click marker for POI placement */}
+            {!isDrawingZone && poiForm.lat && poiForm.lng && poiForm.lat !== 0 && (
               <Circle
                 center={[poiForm.lat, poiForm.lng]}
                 radius={poiForm.radius}
@@ -286,8 +454,23 @@ export default function AdminCommandPage() {
             )}
           </MapContainer>
           
-          {/* Scores overlay */}
+          {/* Map Layer Toggle */}
           <div className="absolute top-4 left-4 z-[1000]">
+            <button
+              onClick={() => {
+                const layers = Object.keys(MAP_LAYERS);
+                const currentIndex = layers.indexOf(mapLayer);
+                setMapLayer(layers[(currentIndex + 1) % layers.length]);
+              }}
+              className="tactical-panel p-2 bg-panels/90 backdrop-blur flex items-center gap-2 hover:border-primary transition-colors"
+            >
+              <MapTrifold size={16} className="text-primary" />
+              <span className="text-xs">{currentMapLayer.name}</span>
+            </button>
+          </div>
+          
+          {/* Scores overlay */}
+          <div className="absolute top-4 right-4 z-[1000]">
             <div className="tactical-panel p-3 bg-panels/90 backdrop-blur">
               <h3 className="font-heading text-xs text-text-secondary mb-2">SCORE</h3>
               <div className="flex gap-4">
@@ -304,8 +487,37 @@ export default function AdminCommandPage() {
             </div>
           </div>
           
-          {/* Players count overlay */}
-          <div className="absolute top-4 right-4 z-[1000]">
+          {/* Drawing mode indicator */}
+          {isDrawingZone && (
+            <div className="absolute bottom-4 left-4 right-4 z-[1000]">
+              <div className="tactical-panel p-4 bg-panels/95 backdrop-blur border-primary">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-heading text-primary">DRAWING ZONE</h3>
+                    <p className="text-xs text-text-secondary">
+                      Click to add points ({drawingPoints.length} points) • Min 3 required
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={cancelDrawingZone} className="glow-btn glow-btn-danger px-3 py-2 text-xs">
+                      Cancel
+                    </button>
+                    <button 
+                      onClick={finishDrawingZone} 
+                      disabled={drawingPoints.length < 3}
+                      className="glow-btn px-3 py-2 text-xs disabled:opacity-50"
+                    >
+                      <Check size={14} className="mr-1" />
+                      Finish
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+          
+          {/* Players count */}
+          <div className="absolute bottom-4 right-4 z-[1000]">
             <div className="tactical-panel p-3 bg-panels/90 backdrop-blur">
               <div className="flex items-center gap-2">
                 <Users size={16} className="text-ally" />
@@ -319,7 +531,7 @@ export default function AdminCommandPage() {
         <div className="w-96 bg-panels border-l border-white/10 flex flex-col">
           {/* Tabs */}
           <div className="flex border-b border-white/10">
-            {['overview', 'missions', 'map', 'support'].map((tab) => (
+            {['overview', 'missions', 'zones', 'support'].map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
@@ -345,7 +557,7 @@ export default function AdminCommandPage() {
                 <div>
                   <h3 className="font-heading text-sm mb-2 flex items-center gap-2">
                     <Broadcast size={16} className="text-primary" />
-                    BROADCAST
+                    BROADCAST (GM)
                   </h3>
                   <textarea
                     value={broadcastText}
@@ -360,8 +572,8 @@ export default function AdminCommandPage() {
                       onChange={(e) => setBroadcastFaction(e.target.value)}
                       className="tactical-input flex-1 text-sm"
                     >
-                      <option value="">All Factions</option>
-                      {factions?.map(f => <option key={f} value={f}>{f}</option>)}
+                      <option value="">Global (All)</option>
+                      {factions?.map(f => <option key={f} value={f}>{f} only</option>)}
                     </select>
                     <button 
                       onClick={handleBroadcast}
@@ -381,6 +593,7 @@ export default function AdminCommandPage() {
                       <div key={event.id} className="text-xs p-2 bg-background border border-white/10">
                         <span className="text-primary">{event.type}</span>
                         {event.message && <span className="text-text-secondary ml-2">{event.message}</span>}
+                        {event.sender_callsign && <span className="text-neutral ml-1">— {event.sender_callsign}</span>}
                       </div>
                     ))}
                   </div>
@@ -392,10 +605,11 @@ export default function AdminCommandPage() {
                   <div className="space-y-1 max-h-48 overflow-y-auto">
                     {players_full?.map((player) => {
                       const colors = getFactionColor(player.faction);
+                      const isDown = player.status === 'down';
                       return (
-                        <div key={player.user_id} className="text-xs p-2 bg-background border border-white/10 flex justify-between">
+                        <div key={player.user_id} className={`text-xs p-2 bg-background border border-white/10 flex justify-between ${isDown ? 'opacity-50' : ''}`}>
                           <span className={colors.text}>{player.callsign}</span>
-                          <span className="text-text-secondary">{player.status}</span>
+                          <span className={isDown ? 'text-enemy' : 'text-text-secondary'}>{player.status}</span>
                         </div>
                       );
                     })}
@@ -470,93 +684,174 @@ export default function AdminCommandPage() {
               </div>
             )}
 
-            {activeTab === 'map' && (
+            {activeTab === 'zones' && (
               <div className="space-y-4">
-                <h3 className="font-heading text-sm flex items-center gap-2">
-                  <MapPin size={16} className="text-neutral" />
-                  ADD POI
-                </h3>
-                <p className="text-xs text-text-secondary">Click on map to select location</p>
-                
-                <select
-                  value={poiForm.type}
-                  onChange={(e) => setPoiForm(prev => ({ ...prev, type: e.target.value }))}
-                  className="tactical-input w-full text-sm"
-                >
-                  <option value="objective">Objective</option>
-                  <option value="flag">Flag</option>
-                  <option value="domination">Domination Point</option>
-                  <option value="respawn">Respawn</option>
-                  <option value="bomb_site">Bomb Site</option>
-                </select>
-                
-                <input
-                  value={poiForm.name}
-                  onChange={(e) => setPoiForm(prev => ({ ...prev, name: e.target.value }))}
-                  placeholder="POI name"
-                  className="tactical-input w-full text-sm"
-                  data-testid="poi-name-input"
-                />
-                
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    value={poiForm.lat || ''}
-                    onChange={(e) => setPoiForm(prev => ({ ...prev, lat: parseFloat(e.target.value) }))}
-                    placeholder="Latitude"
-                    className="tactical-input text-sm"
-                    step="0.0001"
-                  />
-                  <input
-                    type="number"
-                    value={poiForm.lng || ''}
-                    onChange={(e) => setPoiForm(prev => ({ ...prev, lng: parseFloat(e.target.value) }))}
-                    placeholder="Longitude"
-                    className="tactical-input text-sm"
-                    step="0.0001"
-                  />
-                </div>
-                
+                {/* Zone Drawing Controls */}
                 <div>
-                  <label className="text-xs text-text-secondary">Radius (m)</label>
-                  <input
-                    type="number"
-                    value={poiForm.radius}
-                    onChange={(e) => setPoiForm(prev => ({ ...prev, radius: parseInt(e.target.value) || 10 }))}
-                    className="tactical-input w-full text-sm"
-                    min={5}
-                    max={100}
-                  />
+                  <h3 className="font-heading text-sm flex items-center gap-2 mb-3">
+                    <PolygonIcon size={16} className="text-primary" />
+                    ZONE DRAWING
+                  </h3>
+                  
+                  {!isDrawingZone ? (
+                    <>
+                      <input
+                        value={zoneForm.name}
+                        onChange={(e) => setZoneForm(prev => ({ ...prev, name: e.target.value }))}
+                        placeholder="Zone name"
+                        className="tactical-input w-full text-sm mb-2"
+                      />
+                      <select
+                        value={zoneForm.zone_type}
+                        onChange={(e) => setZoneForm(prev => ({ ...prev, zone_type: e.target.value }))}
+                        className="tactical-input w-full text-sm mb-2"
+                      >
+                        <option value="capture">Capture Zone</option>
+                        <option value="spawn">Spawn Zone</option>
+                        <option value="restricted">Restricted Zone</option>
+                        <option value="sector">Sector (Scoring)</option>
+                      </select>
+                      
+                      {zoneForm.zone_type === 'sector' && (
+                        <div className="space-y-2 mb-2 p-2 bg-background border border-white/10">
+                          <p className="text-xs text-text-secondary">Sector Scoring Settings</p>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-xs text-text-disabled">Base Points/min</label>
+                              <input
+                                type="number"
+                                value={zoneForm.base_points}
+                                onChange={(e) => setZoneForm(prev => ({ ...prev, base_points: parseInt(e.target.value) || 10 }))}
+                                className="tactical-input w-full text-sm"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-xs text-text-disabled">Multiplier</label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={zoneForm.multiplier}
+                                onChange={(e) => setZoneForm(prev => ({ ...prev, multiplier: parseFloat(e.target.value) || 1.0 }))}
+                                className="tactical-input w-full text-sm"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="text-xs text-text-disabled">Sector Index (for ordering)</label>
+                            <input
+                              type="number"
+                              value={zoneForm.sector_index}
+                              onChange={(e) => setZoneForm(prev => ({ ...prev, sector_index: parseInt(e.target.value) || 0 }))}
+                              className="tactical-input w-full text-sm"
+                            />
+                          </div>
+                        </div>
+                      )}
+                      
+                      <select
+                        value={zoneForm.faction}
+                        onChange={(e) => setZoneForm(prev => ({ ...prev, faction: e.target.value }))}
+                        className="tactical-input w-full text-sm mb-2"
+                      >
+                        <option value="">Neutral / All</option>
+                        {factions?.map(f => <option key={f} value={f}>{f} Start</option>)}
+                      </select>
+                      
+                      <button 
+                        onClick={startDrawingZone}
+                        disabled={!zoneForm.name.trim()}
+                        className="glow-btn w-full py-2 text-xs flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        <PencilSimple size={14} />
+                        START DRAWING
+                      </button>
+                    </>
+                  ) : (
+                    <div className="p-3 bg-primary/10 border border-primary text-sm">
+                      <p className="text-primary font-heading">Drawing Mode Active</p>
+                      <p className="text-xs text-text-secondary mt-1">Click on map to add points</p>
+                    </div>
+                  )}
                 </div>
-                
-                <button onClick={handleAddPOI} className="glow-btn w-full py-2 text-xs" data-testid="add-poi-btn">
-                  ADD POI
-                </button>
-                
+
+                {/* POI Controls */}
                 <div className="border-t border-white/10 pt-4">
+                  <h3 className="font-heading text-sm flex items-center gap-2 mb-3">
+                    <MapPin size={16} className="text-neutral" />
+                    ADD POI
+                  </h3>
+                  <p className="text-xs text-text-secondary mb-2">Click on map to select location</p>
+                  
+                  <select
+                    value={poiForm.type}
+                    onChange={(e) => setPoiForm(prev => ({ ...prev, type: e.target.value }))}
+                    className="tactical-input w-full text-sm mb-2"
+                  >
+                    <option value="objective">Objective</option>
+                    <option value="flag">Flag</option>
+                    <option value="domination">Domination Point</option>
+                    <option value="respawn">Respawn</option>
+                    <option value="bomb_site">Bomb Site</option>
+                  </select>
+                  
+                  <input
+                    value={poiForm.name}
+                    onChange={(e) => setPoiForm(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="POI name"
+                    className="tactical-input w-full text-sm mb-2"
+                  />
+                  
+                  <div className="grid grid-cols-2 gap-2 mb-2">
+                    <input
+                      type="number"
+                      value={poiForm.lat || ''}
+                      onChange={(e) => setPoiForm(prev => ({ ...prev, lat: parseFloat(e.target.value) }))}
+                      placeholder="Latitude"
+                      className="tactical-input text-sm"
+                      step="0.0001"
+                    />
+                    <input
+                      type="number"
+                      value={poiForm.lng || ''}
+                      onChange={(e) => setPoiForm(prev => ({ ...prev, lng: parseFloat(e.target.value) }))}
+                      placeholder="Longitude"
+                      className="tactical-input text-sm"
+                      step="0.0001"
+                    />
+                  </div>
+                  
+                  <button onClick={handleAddPOI} className="glow-btn w-full py-2 text-xs mb-2">
+                    ADD POI
+                  </button>
+                  
                   <button onClick={handleSupplyDrop} className="glow-btn glow-btn-ally w-full py-2 text-xs flex items-center justify-center gap-2">
                     <Package size={16} />
                     SPAWN SUPPLY DROP
                   </button>
                 </div>
 
+                {/* Existing Zones */}
                 <div className="border-t border-white/10 pt-4">
-                  <h3 className="font-heading text-sm mb-2">CURRENT POIS</h3>
+                  <h3 className="font-heading text-sm mb-2">ZONES ({zones?.length || 0})</h3>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {pois?.map((poi) => (
-                      <div key={poi.id} className="p-2 bg-background border border-white/10 flex justify-between items-center">
+                    {zones?.map((zone) => (
+                      <div key={zone.id} className="p-2 bg-background border border-white/10 flex justify-between items-center">
                         <div>
-                          <p className="text-sm">{poi.name}</p>
-                          <p className="text-xs text-text-secondary">{poi.type}</p>
+                          <p className="text-sm">{zone.name}</p>
+                          <p className="text-xs text-text-secondary">
+                            {zone.zone_type}
+                            {zone.controlled_by && ` • ${zone.controlled_by}`}
+                            {zone.zone_type === 'sector' && ` • ${zone.base_points}×${zone.multiplier}`}
+                          </p>
                         </div>
                         <button
                           onClick={async () => {
-                            await mapAPI.removePOI(gameId, poi.id);
+                            await mapAPI.removeZone(gameId, zone.id);
                             fetchGameState();
                           }}
                           className="text-enemy hover:text-red-400"
                         >
-                          <X size={16} />
+                          <Trash size={16} />
                         </button>
                       </div>
                     ))}
