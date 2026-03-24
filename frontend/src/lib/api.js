@@ -1,0 +1,109 @@
+import axios from 'axios';
+
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const API_URL = `${BACKEND_URL}/api`;
+
+const api = axios.create({
+  baseURL: API_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// Add auth token to requests
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem('warops_token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+// Handle auth errors
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      localStorage.removeItem('warops_token');
+      localStorage.removeItem('warops_user');
+      window.location.href = '/login';
+    }
+    return Promise.reject(error);
+  }
+);
+
+// Auth APIs
+export const authAPI = {
+  register: (data) => api.post('/auth/register', data),
+  login: (data) => api.post('/auth/login', data),
+  getMe: () => api.get('/auth/me'),
+  updateProfile: (data) => api.put('/auth/profile', data),
+};
+
+// Team APIs
+export const teamAPI = {
+  create: (data) => api.post('/teams', data),
+  list: () => api.get('/teams'),
+  get: (id) => api.get(`/teams/${id}`),
+  join: (id) => api.post(`/teams/${id}/join`),
+  leave: (id) => api.post(`/teams/${id}/leave`),
+  getMembers: (id) => api.get(`/teams/${id}/members`),
+};
+
+// Game APIs
+export const gameAPI = {
+  create: (data) => api.post('/games', data),
+  list: (status) => api.get('/games', { params: { status } }),
+  get: (id) => api.get(`/games/${id}`),
+  join: (id, data) => api.post(`/games/${id}/join`, data),
+  start: (id) => api.post(`/games/${id}/start`),
+  pause: (id) => api.post(`/games/${id}/pause`),
+  resume: (id) => api.post(`/games/${id}/resume`),
+  end: (id) => api.post(`/games/${id}/end`),
+  getState: (id) => api.get(`/games/${id}/state`),
+  getAdminState: (id) => api.get(`/games/${id}/admin-state`),
+  updateScore: (id, faction, points) => api.post(`/games/${id}/score`, null, { params: { faction, points } }),
+  broadcast: (id, data) => api.post(`/games/${id}/broadcast`, data),
+  spawnSupplyDrop: (id, data) => api.post(`/games/${id}/supply-drop`, data),
+};
+
+// POI & Zone APIs
+export const mapAPI = {
+  addPOI: (gameId, data) => api.post(`/games/${gameId}/pois`, data),
+  removePOI: (gameId, poiId) => api.delete(`/games/${gameId}/pois/${poiId}`),
+  addZone: (gameId, data) => api.post(`/games/${gameId}/zones`, data),
+  removeZone: (gameId, zoneId) => api.delete(`/games/${gameId}/zones/${zoneId}`),
+};
+
+// Mission APIs
+export const missionAPI = {
+  create: (gameId, data) => api.post(`/games/${gameId}/missions`, data),
+  list: (gameId, faction) => api.get(`/games/${gameId}/missions`, { params: { faction } }),
+  complete: (missionId) => api.post(`/missions/${missionId}/complete`),
+};
+
+// Perk APIs
+export const perkAPI = {
+  activate: (gameId, data) => api.post(`/games/${gameId}/perks/activate`, data),
+  getStatus: (gameId) => api.get(`/games/${gameId}/perks/status`),
+};
+
+// Support APIs
+export const supportAPI = {
+  request: (gameId, data) => api.post(`/games/${gameId}/support`, data),
+  list: (gameId, status) => api.get(`/games/${gameId}/support`, { params: { status } }),
+  respond: (supportId, data) => api.post(`/support/${supportId}/respond`, data),
+};
+
+// Location API
+export const locationAPI = {
+  update: (gameId, data) => api.post(`/games/${gameId}/location`, data),
+};
+
+// Analytics APIs
+export const analyticsAPI = {
+  getGames: () => api.get('/analytics/games'),
+  getPlayers: () => api.get('/analytics/players'),
+};
+
+export default api;

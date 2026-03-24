@@ -1,0 +1,549 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { gameAPI, perkAPI, supportAPI, locationAPI } from '../lib/api';
+import { formatCountdown, getFactionColor } from '../lib/utils';
+import { MapContainer, TileLayer, Marker, Popup, Circle, Polygon, useMap } from 'react-leaflet';
+import L from 'leaflet';
+import { 
+  FirstAidKit, 
+  Target, 
+  Lightning,
+  Binoculars,
+  Package,
+  Warning,
+  Phone,
+  X,
+  MapPin,
+  Users,
+  Trophy,
+  Clock,
+  Broadcast
+} from '@phosphor-icons/react';
+import 'leaflet/dist/leaflet.css';
+
+// Fix Leaflet marker icons
+delete L.Icon.Default.prototype._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
+  iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
+  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+});
+
+// Custom marker icons
+const createIcon = (color) => L.divIcon({
+  className: 'custom-marker',
+  html: `<div style="
+    width: 16px; 
+    height: 16px; 
+    background: ${color}; 
+    border: 2px solid white; 
+    border-radius: 50%;
+    box-shadow: 0 0 10px ${color};
+  "></div>`,
+  iconSize: [16, 16],
+  iconAnchor: [8, 8],
+});
+
+const allyIcon = createIcon('#3ba4ff');
+const enemyIcon = createIcon('#ff3b3b');
+const selfIcon = createIcon('#00ff9c');
+const poiIcon = createIcon('#ffd23b');
+
+// Map center updater component
+function MapCenterUpdater({ center }) {
+  const map = useMap();
+  useEffect(() => {
+    if (center) {
+      map.setView(center, map.getZoom());
+    }
+  }, [center, map]);
+  return null;
+}
+
+export default function ActiveGamePage() {
+  const { gameId } = useParams();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  
+  const [gameState, setGameState] = useState(null);
+  const [perksStatus, setPerksStatus] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [showPerks, setShowPerks] = useState(false);
+  const [showSupport, setShowSupport] = useState(false);
+  const [myPosition, setMyPosition] = useState(null);
+  const [notifications, setNotifications] = useState([]);
+  
+  const pollInterval = useRef(null);
+  const locationWatcher = useRef(null);
+
+  // Fetch game state
+  const fetchGameState = useCallback(async () => {
+    try {
+      const [stateRes, perksRes] = await Promise.all([
+        gameAPI.getState(gameId),
+        perkAPI.getStatus(gameId).catch(() => ({ data: [] })),
+      ]);
+      setGameState(stateRes.data);
+      setPerksStatus(perksRes.data);
+      
+      // Check for new events/broadcasts
+      const broadcasts = stateRes.data.events?.filter(e => e.type === 'broadcast') || [];
+      if (broadcasts.length > 0) {
+        const latestBroadcast = broadcasts[0];
+        if (!notifications.find(n => n.id === latestBroadcast.id)) {
+          setNotifications(prev => [latestBroadcast, ...prev.slice(0, 4)]);
+        }
+      }
+    } catch (err) {
+      if (err.response?.status === 404) {
+        navigate('/dashboard');
+      }
+      setError('Failed to fetch game state');
+    } finally {
+      setLoading(false);
+    }
+  }, [gameId, navigate, notifications]);
+
+  // Start GPS tracking
+  const startLocationTracking = useCallback(() => {
+    if (!navigator.geolocation) return;
+
+    locationWatcher.current = navigator.geolocation.watchPosition(
+      async (position) => {
+        const { latitude, longitude } = position.coords;
+        setMyPosition([latitude, longitude]);
+        
+        // Update server
+        try {
+          await locationAPI.update(gameId, { game_id: gameId, lat: latitude, lng: longitude });
+        } catch (err) {
+          console.error('Failed to update location:', err);
+        }
+      },
+      (err) => console.error('Geolocation error:', err),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+    );
+  }, [gameId]);
+
+  useEffect(() => {
+    fetchGameState();
+    startLocationTracking();
+    
+    // Poll every 3 seconds
+    pollInterval.current = setInterval(fetchGameState, 3000);
+
+    return () => {
+      if (pollInterval.current) clearInterval(pollInterval.current);
+      if (locationWatcher.current) navigator.geolocation.clearWatch(locationWatcher.current);
+    };
+  }, [fetchGameState, startLocationTracking]);
+
+  // Activate perk
+  const handleActivatePerk = async (perkType) => {
+    try {
+      await perkAPI.activate(gameId, {
+        game_id: gameId,
+        perk_type: perkType,
+        target_lat: myPosition?.[0],
+        target_lng: myPosition?.[1],
+      });
+      fetchGameState();
+      setShowPerks(false);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to activate perk');
+    }
+  };
+
+  // Request support
+  const handleRequestSupport = async (requestType) => {
+    if (!myPosition) {
+      alert('Location not available');
+      return;
+    }
+    
+    try {
+      await supportAPI.request(gameId, {
+        game_id: gameId,
+        request_type: requestType,
+        lat: myPosition[0],
+        lng: myPosition[1],
+      });
+      setShowSupport(false);
+      setNotifications(prev => [{
+        id: Date.now(),
+        type: 'support_sent',
+        message: `${requestType.toUpperCase()} request sent`,
+        timestamp: new Date().toISOString(),
+      }, ...prev.slice(0, 4)]);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to send support request');
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="text-center">
+          <div className="w-16 h-16 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+          <p className="text-text-secondary font-heading">LOADING TACTICAL DATA...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !gameState) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="text-center">
+          <Warning size={48} className="text-enemy mx-auto mb-4" />
+          <p className="text-enemy">{error || 'Game not found'}</p>
+          <button onClick={() => navigate('/dashboard')} className="glow-btn mt-4 px-4 py-2">
+            Return to Base
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const { status, scores, pois, zones, players, missions, my_faction, support_requests } = gameState;
+  const factionColors = getFactionColor(my_faction);
+  const mapCenter = myPosition || [gameState.center_lat || 51.505, gameState.center_lng || -0.09];
+
+  return (
+    <div className="h-screen w-screen bg-background relative overflow-hidden" data-testid="active-game-page">
+      {/* Full screen map */}
+      <MapContainer
+        center={mapCenter}
+        zoom={17}
+        className="h-full w-full z-0"
+        zoomControl={false}
+      >
+        <TileLayer
+          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+          attribution='&copy; <a href="https://carto.com/">CARTO</a>'
+        />
+        <MapCenterUpdater center={myPosition} />
+        
+        {/* Zones */}
+        {zones?.map((zone) => (
+          <Polygon
+            key={zone.id}
+            positions={zone.points.map(p => [p.lat, p.lng])}
+            pathOptions={{
+              color: zone.faction === my_faction ? '#3ba4ff' : '#ff3b3b',
+              fillColor: zone.faction === my_faction ? '#3ba4ff' : '#ff3b3b',
+              fillOpacity: 0.2,
+              weight: 2,
+            }}
+          >
+            <Popup>
+              <div className="text-sm">
+                <strong>{zone.name}</strong>
+                <p className="text-gray-500">{zone.zone_type}</p>
+              </div>
+            </Popup>
+          </Polygon>
+        ))}
+        
+        {/* POIs */}
+        {pois?.map((poi) => (
+          <React.Fragment key={poi.id}>
+            <Circle
+              center={[poi.lat, poi.lng]}
+              radius={poi.radius}
+              pathOptions={{
+                color: '#ffd23b',
+                fillColor: '#ffd23b',
+                fillOpacity: 0.1,
+                weight: 1,
+              }}
+            />
+            <Marker position={[poi.lat, poi.lng]} icon={poiIcon}>
+              <Popup>
+                <div className="text-sm">
+                  <strong>{poi.name}</strong>
+                  <p className="text-gray-500 capitalize">{poi.type}</p>
+                </div>
+              </Popup>
+            </Marker>
+          </React.Fragment>
+        ))}
+        
+        {/* Players */}
+        {players?.map((player) => {
+          if (!player.lat || !player.lng) return null;
+          const isMe = player.user_id === user?.id;
+          const isTeammate = player.is_teammate;
+          
+          return (
+            <Marker
+              key={player.user_id}
+              position={[player.lat, player.lng]}
+              icon={isMe ? selfIcon : (isTeammate ? allyIcon : enemyIcon)}
+            >
+              <Popup>
+                <div className="text-sm">
+                  <strong className={isMe ? 'text-primary' : (isTeammate ? 'text-ally' : 'text-enemy')}>
+                    {isMe ? 'YOU' : player.faction}
+                  </strong>
+                  <p className="capitalize">{player.status}</p>
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
+        
+        {/* My position marker */}
+        {myPosition && (
+          <Marker position={myPosition} icon={selfIcon}>
+            <Popup>Your Position</Popup>
+          </Marker>
+        )}
+      </MapContainer>
+
+      {/* HUD Overlay - Top */}
+      <div className="hud-overlay top-0 left-0 right-0 p-4">
+        {/* Status bar */}
+        <div className="flex items-center justify-between">
+          <button 
+            onClick={() => navigate('/dashboard')}
+            className="tactical-panel px-3 py-2 flex items-center gap-2"
+            data-testid="back-to-dashboard-btn"
+          >
+            <X size={16} />
+            <span className="text-xs font-heading">EXIT</span>
+          </button>
+          
+          <div className={`tactical-panel px-4 py-2 ${factionColors.bg} border ${factionColors.border}`}>
+            <span className={`font-heading text-sm ${factionColors.text}`}>
+              {my_faction || 'SPECTATOR'}
+            </span>
+          </div>
+          
+          <div className={`tactical-panel px-3 py-2 ${status === 'active' ? 'pulse-glow' : ''}`}>
+            <span className={`text-xs font-heading ${status === 'active' ? 'text-primary' : 'text-neutral'}`}>
+              {status?.toUpperCase()}
+            </span>
+          </div>
+        </div>
+
+        {/* Notifications */}
+        {notifications.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {notifications.slice(0, 3).map((notif) => (
+              <div 
+                key={notif.id}
+                className="tactical-panel p-3 bg-panels/90 backdrop-blur-md border-l-2 border-primary fade-in"
+              >
+                <div className="flex items-center gap-2">
+                  <Broadcast size={16} className="text-primary" />
+                  <span className="text-sm">{notif.message}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* HUD Overlay - Left Side (Missions) */}
+      <div className="hud-overlay top-24 left-4 w-64 max-h-48 overflow-y-auto">
+        {missions?.length > 0 && (
+          <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md">
+            <h3 className="font-heading text-xs text-primary mb-2 flex items-center gap-2">
+              <Target size={14} />
+              ACTIVE MISSIONS
+            </h3>
+            <div className="space-y-2">
+              {missions.slice(0, 3).map((mission) => (
+                <div key={mission.id} className="text-xs">
+                  <p className="font-semibold">{mission.title}</p>
+                  <p className="text-text-secondary">{mission.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* HUD Overlay - Right Side (Scores) */}
+      <div className="hud-overlay top-24 right-4">
+        <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md">
+          <h3 className="font-heading text-xs text-text-secondary mb-2 flex items-center gap-2">
+            <Trophy size={14} />
+            SCORE
+          </h3>
+          <div className="space-y-1">
+            {Object.entries(scores || {}).map(([faction, score]) => {
+              const colors = getFactionColor(faction);
+              return (
+                <div key={faction} className="flex items-center justify-between">
+                  <span className={`text-xs ${colors.text}`}>{faction}</span>
+                  <span className={`font-mono font-bold ${colors.text}`}>{score}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* HUD Overlay - Bottom (Controls) */}
+      <div className="hud-overlay bottom-0 left-0 right-0 p-4 safe-bottom">
+        <div className="flex items-end justify-between gap-4">
+          {/* Support buttons */}
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => setShowSupport(true)}
+              className="glow-btn glow-btn-danger w-14 h-14 flex items-center justify-center"
+              data-testid="call-support-btn"
+            >
+              <Phone size={24} />
+            </button>
+            <span className="text-xs text-center text-text-secondary">SUPPORT</span>
+          </div>
+
+          {/* Center info */}
+          <div className="tactical-panel p-3 bg-panels/80 backdrop-blur-md flex-1 max-w-xs">
+            <div className="flex items-center justify-around text-center">
+              <div>
+                <MapPin size={16} className="mx-auto text-primary mb-1" />
+                <p className="text-xs text-text-secondary">
+                  {myPosition ? `${myPosition[0].toFixed(4)}, ${myPosition[1].toFixed(4)}` : 'NO GPS'}
+                </p>
+              </div>
+              <div className="border-l border-white/10 pl-4">
+                <Users size={16} className="mx-auto text-ally mb-1" />
+                <p className="text-xs text-text-secondary">
+                  {players?.filter(p => p.is_teammate).length || 0} ALLIES
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Perks button */}
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => setShowPerks(true)}
+              className="glow-btn w-14 h-14 flex items-center justify-center"
+              data-testid="perks-btn"
+            >
+              <Lightning size={24} />
+            </button>
+            <span className="text-xs text-center text-text-secondary">PERKS</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Perks Modal */}
+      {showPerks && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70" data-testid="perks-modal">
+          <div className="tactical-panel p-4 w-full max-w-sm bg-panels">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-heading text-lg text-primary">TACTICAL PERKS</h3>
+              <button onClick={() => setShowPerks(false)} className="text-text-secondary hover:text-white">
+                <X size={24} />
+              </button>
+            </div>
+            
+            <div className="space-y-3">
+              {perksStatus.map((perk) => {
+                const disabled = perk.uses_remaining <= 0 || perk.cooldown_remaining > 0;
+                const Icon = {
+                  med_kit: FirstAidKit,
+                  artillery: Target,
+                  emp: Lightning,
+                  recon: Binoculars,
+                  ammo: Package,
+                }[perk.perk_type] || Lightning;
+
+                return (
+                  <button
+                    key={perk.perk_type}
+                    onClick={() => !disabled && handleActivatePerk(perk.perk_type)}
+                    disabled={disabled}
+                    className={`w-full p-3 flex items-center gap-3 border transition-colors ${
+                      disabled 
+                        ? 'bg-panels border-white/10 opacity-50 cursor-not-allowed' 
+                        : 'bg-primary/10 border-primary hover:bg-primary/20'
+                    }`}
+                    data-testid={`perk-${perk.perk_type}-btn`}
+                  >
+                    <Icon size={24} className={disabled ? 'text-text-disabled' : 'text-primary'} />
+                    <div className="flex-1 text-left">
+                      <p className="font-heading text-sm">{perk.name}</p>
+                      <p className="text-xs text-text-secondary">{perk.description}</p>
+                    </div>
+                    <div className="text-right">
+                      {perk.cooldown_remaining > 0 ? (
+                        <span className="text-xs text-neutral font-mono">
+                          {formatCountdown(perk.cooldown_remaining)}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-primary">
+                          {perk.uses_remaining} left
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Support Modal */}
+      {showSupport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70" data-testid="support-modal">
+          <div className="tactical-panel p-4 w-full max-w-sm bg-panels">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-heading text-lg text-enemy">REQUEST SUPPORT</h3>
+              <button onClick={() => setShowSupport(false)} className="text-text-secondary hover:text-white">
+                <X size={24} />
+              </button>
+            </div>
+            
+            <div className="space-y-3">
+              <button
+                onClick={() => handleRequestSupport('medic')}
+                className="w-full p-4 flex items-center gap-3 bg-enemy/10 border border-enemy hover:bg-enemy/20 transition-colors"
+                data-testid="call-medic-btn"
+              >
+                <FirstAidKit size={28} className="text-enemy" />
+                <div className="text-left">
+                  <p className="font-heading text-enemy">CALL MEDIC</p>
+                  <p className="text-xs text-text-secondary">Request immediate medical assistance</p>
+                </div>
+              </button>
+              
+              <button
+                onClick={() => handleRequestSupport('artillery')}
+                className="w-full p-4 flex items-center gap-3 bg-neutral/10 border border-neutral hover:bg-neutral/20 transition-colors"
+                data-testid="call-artillery-btn"
+              >
+                <Target size={28} className="text-neutral" />
+                <div className="text-left">
+                  <p className="font-heading text-neutral">REQUEST ARTILLERY</p>
+                  <p className="text-xs text-text-secondary">Mark position for fire support</p>
+                </div>
+              </button>
+              
+              <button
+                onClick={() => handleRequestSupport('ammo')}
+                className="w-full p-4 flex items-center gap-3 bg-ally/10 border border-ally hover:bg-ally/20 transition-colors"
+                data-testid="call-ammo-btn"
+              >
+                <Package size={28} className="text-ally" />
+                <div className="text-left">
+                  <p className="font-heading text-ally">REQUEST AMMO</p>
+                  <p className="text-xs text-text-secondary">Request ammunition resupply</p>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

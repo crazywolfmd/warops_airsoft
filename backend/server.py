@@ -1,15 +1,17 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional, Dict, Any
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import jwt
+import bcrypt
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,56 +21,849 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+# JWT Config
+JWT_SECRET = os.environ.get('JWT_SECRET', 'gremlins-warops-secret-key-2024')
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRATION_HOURS = 24
 
-# Create a router with the /api prefix
+# Create the main app
+app = FastAPI(title="Gremlins WarOps API")
+
+# Create routers
 api_router = APIRouter(prefix="/api")
+security = HTTPBearer()
 
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# ============== MODELS ==============
+
+# User Models
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str
+    callsign: str
+    role: str = "player"  # player, team_leader, admin
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class UserResponse(BaseModel):
+    id: str
+    email: str
+    callsign: str
+    role: str
+    team_id: Optional[str] = None
+    created_at: str
+
+class UserProfile(BaseModel):
+    id: str
+    email: str
+    callsign: str
+    role: str
+    team_id: Optional[str] = None
+    stats: Dict[str, Any] = {}
+
+# Team Models
+class TeamCreate(BaseModel):
+    name: str
+    tag: str  # 3-5 char tag
+    description: Optional[str] = None
+
+class TeamResponse(BaseModel):
+    id: str
+    name: str
+    tag: str
+    description: Optional[str] = None
+    leader_id: str
+    member_ids: List[str] = []
+    created_at: str
+
+class TeamInvite(BaseModel):
+    user_id: str
+
+# Game Models
+class POICreate(BaseModel):
+    type: str  # flag, domination, objective, bomb_site, respawn, supply_drop, vip
+    name: str
+    lat: float
+    lng: float
+    radius: float = 10.0  # meters
+    faction: Optional[str] = None
+
+class ZoneCreate(BaseModel):
+    name: str
+    points: List[Dict[str, float]]  # [{lat, lng}, ...]
+    zone_type: str  # capture, restricted, spawn
+    faction: Optional[str] = None
+
+class GameCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+    game_type: str  # ctf, domination, attack_defend, sector_control, custom
+    start_time: str  # ISO datetime
+    duration_minutes: int = 60
+    factions: List[str] = ["Alpha", "Bravo"]
+    scoring_rules: Dict[str, int] = {}
+    respawn_time_seconds: int = 30
+    center_lat: float
+    center_lng: float
+    zoom_level: int = 16
+
+class GameResponse(BaseModel):
+    id: str
+    name: str
+    description: Optional[str] = None
+    game_type: str
+    status: str  # scheduled, active, paused, ended
+    start_time: str
+    duration_minutes: int
+    factions: List[str]
+    scoring_rules: Dict[str, int]
+    respawn_time_seconds: int
+    center_lat: float
+    center_lng: float
+    zoom_level: int
+    pois: List[Dict] = []
+    zones: List[Dict] = []
+    teams: Dict[str, List[str]] = {}  # faction -> team_ids
+    scores: Dict[str, int] = {}  # faction -> score
+    created_at: str
+    created_by: str
+
+# Mission Models
+class MissionCreate(BaseModel):
+    game_id: str
+    title: str
+    description: str
+    faction: Optional[str] = None  # None = all factions
+    objective_type: str  # capture, defend, escort, destroy
+    target_poi_id: Optional[str] = None
+    points: int = 100
+    time_limit_minutes: Optional[int] = None
+
+class MissionResponse(BaseModel):
+    id: str
+    game_id: str
+    title: str
+    description: str
+    faction: Optional[str] = None
+    objective_type: str
+    target_poi_id: Optional[str] = None
+    points: int
+    time_limit_minutes: Optional[int] = None
+    status: str  # active, completed, failed
+    created_at: str
+
+# Perk Models
+class PerkActivation(BaseModel):
+    game_id: str
+    perk_type: str  # med_kit, artillery, emp, recon, ammo
+    target_lat: Optional[float] = None
+    target_lng: Optional[float] = None
+
+class PerkConfig(BaseModel):
+    perk_type: str
+    name: str
+    description: str
+    cooldown_seconds: int
+    uses_per_game: int
+    radius: float = 0
+
+# Support Request Models
+class SupportRequest(BaseModel):
+    game_id: str
+    request_type: str  # medic, artillery, ammo, reinforcement
+    lat: float
+    lng: float
+    message: Optional[str] = None
+
+# Player Location Update
+class LocationUpdate(BaseModel):
+    game_id: str
+    lat: float
+    lng: float
+
+# Game Join
+class GameJoin(BaseModel):
+    team_id: str
+    faction: str
+
+# ============== AUTH HELPERS ==============
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+
+def verify_password(password: str, hashed: str) -> bool:
+    return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
+
+def create_token(user_id: str, role: str) -> str:
+    payload = {
+        "user_id": user_id,
+        "role": role,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    try:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user = await db.users.find_one({"id": payload["user_id"]}, {"_id": 0, "password": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+async def require_admin(user: dict = Depends(get_current_user)):
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user
+
+# ============== AUTH ROUTES ==============
+
+@api_router.post("/auth/register", response_model=dict)
+async def register(user: UserCreate):
+    existing = await db.users.find_one({"email": user.email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
     
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    user_id = str(uuid.uuid4())
+    user_doc = {
+        "id": user_id,
+        "email": user.email,
+        "password": hash_password(user.password),
+        "callsign": user.callsign,
+        "role": user.role,
+        "team_id": None,
+        "stats": {"games_played": 0, "objectives_completed": 0, "total_points": 0},
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.users.insert_one(user_doc)
+    
+    token = create_token(user_id, user.role)
+    return {"token": token, "user": {k: v for k, v in user_doc.items() if k not in ["password", "_id"]}}
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+@api_router.post("/auth/login", response_model=dict)
+async def login(creds: UserLogin):
+    user = await db.users.find_one({"email": creds.email})
+    if not user or not verify_password(creds.password, user["password"]):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    
+    token = create_token(user["id"], user["role"])
+    return {"token": token, "user": {k: v for k, v in user.items() if k not in ["password", "_id"]}}
 
-# Add your routes to the router instead of directly to app
+@api_router.get("/auth/me", response_model=UserProfile)
+async def get_me(user: dict = Depends(get_current_user)):
+    return user
+
+@api_router.put("/auth/profile", response_model=UserProfile)
+async def update_profile(update: dict, user: dict = Depends(get_current_user)):
+    allowed = {"callsign"}
+    updates = {k: v for k, v in update.items() if k in allowed}
+    if updates:
+        await db.users.update_one({"id": user["id"]}, {"$set": updates})
+    updated = await db.users.find_one({"id": user["id"]}, {"_id": 0, "password": 0})
+    return updated
+
+# ============== TEAM ROUTES ==============
+
+@api_router.post("/teams", response_model=TeamResponse)
+async def create_team(team: TeamCreate, user: dict = Depends(get_current_user)):
+    if user.get("team_id"):
+        raise HTTPException(status_code=400, detail="Already in a team")
+    
+    team_id = str(uuid.uuid4())
+    team_doc = {
+        "id": team_id,
+        "name": team.name,
+        "tag": team.tag.upper()[:5],
+        "description": team.description,
+        "leader_id": user["id"],
+        "member_ids": [user["id"]],
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.teams.insert_one(team_doc)
+    await db.users.update_one({"id": user["id"]}, {"$set": {"team_id": team_id, "role": "team_leader"}})
+    
+    return {k: v for k, v in team_doc.items() if k != "_id"}
+
+@api_router.get("/teams", response_model=List[TeamResponse])
+async def list_teams():
+    teams = await db.teams.find({}, {"_id": 0}).to_list(100)
+    return teams
+
+@api_router.get("/teams/{team_id}", response_model=TeamResponse)
+async def get_team(team_id: str):
+    team = await db.teams.find_one({"id": team_id}, {"_id": 0})
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    return team
+
+@api_router.post("/teams/{team_id}/join")
+async def join_team(team_id: str, user: dict = Depends(get_current_user)):
+    if user.get("team_id"):
+        raise HTTPException(status_code=400, detail="Already in a team")
+    
+    team = await db.teams.find_one({"id": team_id})
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    
+    await db.teams.update_one({"id": team_id}, {"$push": {"member_ids": user["id"]}})
+    await db.users.update_one({"id": user["id"]}, {"$set": {"team_id": team_id}})
+    return {"message": "Joined team successfully"}
+
+@api_router.post("/teams/{team_id}/leave")
+async def leave_team(team_id: str, user: dict = Depends(get_current_user)):
+    team = await db.teams.find_one({"id": team_id})
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    if user["id"] not in team.get("member_ids", []):
+        raise HTTPException(status_code=400, detail="Not in this team")
+    if team["leader_id"] == user["id"]:
+        raise HTTPException(status_code=400, detail="Leaders cannot leave. Transfer leadership first.")
+    
+    await db.teams.update_one({"id": team_id}, {"$pull": {"member_ids": user["id"]}})
+    await db.users.update_one({"id": user["id"]}, {"$set": {"team_id": None}})
+    return {"message": "Left team successfully"}
+
+@api_router.get("/teams/{team_id}/members", response_model=List[UserResponse])
+async def get_team_members(team_id: str):
+    team = await db.teams.find_one({"id": team_id})
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    members = await db.users.find({"id": {"$in": team.get("member_ids", [])}}, {"_id": 0, "password": 0}).to_list(50)
+    return members
+
+# ============== GAME ROUTES ==============
+
+@api_router.post("/games", response_model=GameResponse)
+async def create_game(game: GameCreate, user: dict = Depends(require_admin)):
+    game_id = str(uuid.uuid4())
+    game_doc = {
+        "id": game_id,
+        "name": game.name,
+        "description": game.description,
+        "game_type": game.game_type,
+        "status": "scheduled",
+        "start_time": game.start_time,
+        "duration_minutes": game.duration_minutes,
+        "factions": game.factions,
+        "scoring_rules": game.scoring_rules or {"objective": 100, "zone_per_minute": 10, "elimination": 25},
+        "respawn_time_seconds": game.respawn_time_seconds,
+        "center_lat": game.center_lat,
+        "center_lng": game.center_lng,
+        "zoom_level": game.zoom_level,
+        "pois": [],
+        "zones": [],
+        "teams": {f: [] for f in game.factions},
+        "scores": {f: 0 for f in game.factions},
+        "players": {},  # user_id -> {faction, team_id, status, lat, lng}
+        "perks_config": get_default_perks(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_by": user["id"]
+    }
+    await db.games.insert_one(game_doc)
+    return {k: v for k, v in game_doc.items() if k not in ["_id", "players", "perks_config"]}
+
+@api_router.get("/games", response_model=List[GameResponse])
+async def list_games(status: Optional[str] = None):
+    query = {}
+    if status:
+        query["status"] = status
+    games = await db.games.find(query, {"_id": 0, "players": 0, "perks_config": 0}).to_list(100)
+    return games
+
+@api_router.get("/games/{game_id}", response_model=dict)
+async def get_game(game_id: str):
+    game = await db.games.find_one({"id": game_id}, {"_id": 0})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    return game
+
+@api_router.post("/games/{game_id}/join")
+async def join_game(game_id: str, join: GameJoin, user: dict = Depends(get_current_user)):
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] not in ["scheduled", "active"]:
+        raise HTTPException(status_code=400, detail="Cannot join this game")
+    if join.faction not in game["factions"]:
+        raise HTTPException(status_code=400, detail="Invalid faction")
+    
+    player_data = {
+        "faction": join.faction,
+        "team_id": join.team_id,
+        "status": "alive",
+        "lat": game["center_lat"],
+        "lng": game["center_lng"],
+        "perks_used": {},
+        "last_perk_time": {}
+    }
+    
+    await db.games.update_one(
+        {"id": game_id},
+        {
+            "$set": {f"players.{user['id']}": player_data},
+            "$addToSet": {f"teams.{join.faction}": join.team_id}
+        }
+    )
+    return {"message": "Joined game successfully", "faction": join.faction}
+
+@api_router.post("/games/{game_id}/start")
+async def start_game(game_id: str, user: dict = Depends(require_admin)):
+    result = await db.games.update_one(
+        {"id": game_id, "status": "scheduled"},
+        {"$set": {"status": "active", "actual_start_time": datetime.now(timezone.utc).isoformat()}}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=400, detail="Game cannot be started")
+    return {"message": "Game started"}
+
+@api_router.post("/games/{game_id}/pause")
+async def pause_game(game_id: str, user: dict = Depends(require_admin)):
+    result = await db.games.update_one(
+        {"id": game_id, "status": "active"},
+        {"$set": {"status": "paused"}}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=400, detail="Game cannot be paused")
+    return {"message": "Game paused"}
+
+@api_router.post("/games/{game_id}/resume")
+async def resume_game(game_id: str, user: dict = Depends(require_admin)):
+    result = await db.games.update_one(
+        {"id": game_id, "status": "paused"},
+        {"$set": {"status": "active"}}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=400, detail="Game cannot be resumed")
+    return {"message": "Game resumed"}
+
+@api_router.post("/games/{game_id}/end")
+async def end_game(game_id: str, user: dict = Depends(require_admin)):
+    result = await db.games.update_one(
+        {"id": game_id, "status": {"$in": ["active", "paused"]}},
+        {"$set": {"status": "ended", "end_time": datetime.now(timezone.utc).isoformat()}}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=400, detail="Game cannot be ended")
+    return {"message": "Game ended"}
+
+# ============== POI & ZONE ROUTES ==============
+
+@api_router.post("/games/{game_id}/pois")
+async def add_poi(game_id: str, poi: POICreate, user: dict = Depends(require_admin)):
+    poi_doc = {
+        "id": str(uuid.uuid4()),
+        "type": poi.type,
+        "name": poi.name,
+        "lat": poi.lat,
+        "lng": poi.lng,
+        "radius": poi.radius,
+        "faction": poi.faction,
+        "status": "neutral",
+        "captured_by": None
+    }
+    await db.games.update_one({"id": game_id}, {"$push": {"pois": poi_doc}})
+    return poi_doc
+
+@api_router.delete("/games/{game_id}/pois/{poi_id}")
+async def remove_poi(game_id: str, poi_id: str, user: dict = Depends(require_admin)):
+    await db.games.update_one({"id": game_id}, {"$pull": {"pois": {"id": poi_id}}})
+    return {"message": "POI removed"}
+
+@api_router.post("/games/{game_id}/zones")
+async def add_zone(game_id: str, zone: ZoneCreate, user: dict = Depends(require_admin)):
+    zone_doc = {
+        "id": str(uuid.uuid4()),
+        "name": zone.name,
+        "points": zone.points,
+        "zone_type": zone.zone_type,
+        "faction": zone.faction,
+        "controlled_by": None
+    }
+    await db.games.update_one({"id": game_id}, {"$push": {"zones": zone_doc}})
+    return zone_doc
+
+@api_router.delete("/games/{game_id}/zones/{zone_id}")
+async def remove_zone(game_id: str, zone_id: str, user: dict = Depends(require_admin)):
+    await db.games.update_one({"id": game_id}, {"$pull": {"zones": {"id": zone_id}}})
+    return {"message": "Zone removed"}
+
+# ============== MISSION ROUTES ==============
+
+@api_router.post("/games/{game_id}/missions", response_model=MissionResponse)
+async def create_mission(game_id: str, mission: MissionCreate, user: dict = Depends(require_admin)):
+    mission_id = str(uuid.uuid4())
+    mission_doc = {
+        "id": mission_id,
+        "game_id": game_id,
+        "title": mission.title,
+        "description": mission.description,
+        "faction": mission.faction,
+        "objective_type": mission.objective_type,
+        "target_poi_id": mission.target_poi_id,
+        "points": mission.points,
+        "time_limit_minutes": mission.time_limit_minutes,
+        "status": "active",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.missions.insert_one(mission_doc)
+    return {k: v for k, v in mission_doc.items() if k != "_id"}
+
+@api_router.get("/games/{game_id}/missions", response_model=List[MissionResponse])
+async def get_missions(game_id: str, faction: Optional[str] = None):
+    query = {"game_id": game_id, "status": "active"}
+    if faction:
+        query["$or"] = [{"faction": faction}, {"faction": None}]
+    missions = await db.missions.find(query, {"_id": 0}).to_list(50)
+    return missions
+
+@api_router.post("/missions/{mission_id}/complete")
+async def complete_mission(mission_id: str, user: dict = Depends(require_admin)):
+    await db.missions.update_one({"id": mission_id}, {"$set": {"status": "completed"}})
+    return {"message": "Mission completed"}
+
+# ============== PERK ROUTES ==============
+
+def get_default_perks():
+    return [
+        {"perk_type": "med_kit", "name": "Med Kit", "description": "Instant revive", "cooldown_seconds": 120, "uses_per_game": 3, "radius": 0},
+        {"perk_type": "artillery", "name": "Artillery Strike", "description": "Mark area for strike", "cooldown_seconds": 300, "uses_per_game": 2, "radius": 25},
+        {"perk_type": "emp", "name": "EMP Strike", "description": "Disable enemy GPS", "cooldown_seconds": 240, "uses_per_game": 2, "radius": 50},
+        {"perk_type": "recon", "name": "Recon Drone", "description": "Reveal enemies", "cooldown_seconds": 180, "uses_per_game": 3, "radius": 100},
+        {"perk_type": "ammo", "name": "Ammo Supply", "description": "Team bonus", "cooldown_seconds": 150, "uses_per_game": 4, "radius": 0}
+    ]
+
+@api_router.post("/games/{game_id}/perks/activate")
+async def activate_perk(game_id: str, perk: PerkActivation, user: dict = Depends(get_current_user)):
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    # Find perk config
+    perk_config = next((p for p in game.get("perks_config", []) if p["perk_type"] == perk.perk_type), None)
+    if not perk_config:
+        raise HTTPException(status_code=400, detail="Invalid perk")
+    
+    # Check uses
+    uses = player.get("perks_used", {}).get(perk.perk_type, 0)
+    if uses >= perk_config["uses_per_game"]:
+        raise HTTPException(status_code=400, detail="No uses remaining")
+    
+    # Check cooldown
+    last_use = player.get("last_perk_time", {}).get(perk.perk_type)
+    if last_use:
+        last_time = datetime.fromisoformat(last_use)
+        if datetime.now(timezone.utc) - last_time < timedelta(seconds=perk_config["cooldown_seconds"]):
+            raise HTTPException(status_code=400, detail="Perk on cooldown")
+    
+    # Activate perk
+    now = datetime.now(timezone.utc).isoformat()
+    await db.games.update_one(
+        {"id": game_id},
+        {
+            "$inc": {f"players.{user['id']}.perks_used.{perk.perk_type}": 1},
+            "$set": {f"players.{user['id']}.last_perk_time.{perk.perk_type}": now}
+        }
+    )
+    
+    # Log perk activation
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "perk_activation",
+        "perk_type": perk.perk_type,
+        "user_id": user["id"],
+        "faction": player["faction"],
+        "lat": perk.target_lat,
+        "lng": perk.target_lng,
+        "timestamp": now
+    }
+    await db.game_events.insert_one(event)
+    
+    return {"message": f"{perk_config['name']} activated", "event_id": event["id"]}
+
+@api_router.get("/games/{game_id}/perks/status")
+async def get_perk_status(game_id: str, user: dict = Depends(get_current_user)):
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    perks_status = []
+    now = datetime.now(timezone.utc)
+    for perk in game.get("perks_config", []):
+        uses = player.get("perks_used", {}).get(perk["perk_type"], 0)
+        last_use = player.get("last_perk_time", {}).get(perk["perk_type"])
+        cooldown_remaining = 0
+        if last_use:
+            last_time = datetime.fromisoformat(last_use)
+            elapsed = (now - last_time).total_seconds()
+            cooldown_remaining = max(0, perk["cooldown_seconds"] - elapsed)
+        
+        perks_status.append({
+            **perk,
+            "uses_remaining": perk["uses_per_game"] - uses,
+            "cooldown_remaining": int(cooldown_remaining)
+        })
+    
+    return perks_status
+
+# ============== SUPPORT ROUTES ==============
+
+@api_router.post("/games/{game_id}/support")
+async def request_support(game_id: str, req: SupportRequest, user: dict = Depends(get_current_user)):
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    support_doc = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "user_id": user["id"],
+        "callsign": user.get("callsign", "Unknown"),
+        "request_type": req.request_type,
+        "faction": player["faction"],
+        "team_id": player.get("team_id"),
+        "lat": req.lat,
+        "lng": req.lng,
+        "message": req.message,
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    await db.support_requests.insert_one(support_doc)
+    return {k: v for k, v in support_doc.items() if k != "_id"}
+
+@api_router.get("/games/{game_id}/support")
+async def get_support_requests(game_id: str, status: str = "pending"):
+    requests = await db.support_requests.find(
+        {"game_id": game_id, "status": status},
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(50)
+    return requests
+
+@api_router.post("/support/{support_id}/respond")
+async def respond_support(support_id: str, response: dict, user: dict = Depends(require_admin)):
+    await db.support_requests.update_one(
+        {"id": support_id},
+        {"$set": {"status": response.get("status", "acknowledged"), "response": response.get("message")}}
+    )
+    return {"message": "Support request updated"}
+
+# ============== LOCATION & POLLING ROUTES ==============
+
+@api_router.post("/games/{game_id}/location")
+async def update_location(game_id: str, loc: LocationUpdate, user: dict = Depends(get_current_user)):
+    await db.games.update_one(
+        {"id": game_id, f"players.{user['id']}": {"$exists": True}},
+        {"$set": {f"players.{user['id']}.lat": loc.lat, f"players.{user['id']}.lng": loc.lng}}
+    )
+    return {"message": "Location updated"}
+
+@api_router.get("/games/{game_id}/state")
+async def get_game_state(game_id: str, user: dict = Depends(get_current_user)):
+    """Polling endpoint for real-time game state"""
+    game = await db.games.find_one({"id": game_id}, {"_id": 0})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    player = game.get("players", {}).get(user["id"])
+    player_faction = player.get("faction") if player else None
+    
+    # Get recent events
+    events = await db.game_events.find(
+        {"game_id": game_id},
+        {"_id": 0}
+    ).sort("timestamp", -1).limit(20).to_list(20)
+    
+    # Get active missions for player's faction
+    missions = await db.missions.find(
+        {"game_id": game_id, "status": "active", "$or": [{"faction": player_faction}, {"faction": None}]},
+        {"_id": 0}
+    ).to_list(10)
+    
+    # Get pending support requests (visible to teammates/admins)
+    support = await db.support_requests.find(
+        {"game_id": game_id, "status": "pending"},
+        {"_id": 0}
+    ).to_list(20)
+    
+    # Get player positions (teammates fully visible, enemies only if revealed)
+    player_positions = []
+    for pid, pdata in game.get("players", {}).items():
+        visible = pdata.get("faction") == player_faction  # Full visibility for teammates
+        if visible or pdata.get("revealed"):
+            player_positions.append({
+                "user_id": pid,
+                "faction": pdata.get("faction"),
+                "lat": pdata.get("lat"),
+                "lng": pdata.get("lng"),
+                "status": pdata.get("status"),
+                "is_teammate": pdata.get("faction") == player_faction
+            })
+    
+    return {
+        "status": game["status"],
+        "scores": game.get("scores", {}),
+        "pois": game.get("pois", []),
+        "zones": game.get("zones", []),
+        "players": player_positions,
+        "events": events,
+        "missions": missions,
+        "support_requests": support,
+        "my_faction": player_faction
+    }
+
+@api_router.get("/games/{game_id}/admin-state")
+async def get_admin_game_state(game_id: str, user: dict = Depends(require_admin)):
+    """Admin polling endpoint - sees everything"""
+    game = await db.games.find_one({"id": game_id}, {"_id": 0})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    # Get all player data with user info
+    player_ids = list(game.get("players", {}).keys())
+    users = await db.users.find({"id": {"$in": player_ids}}, {"_id": 0, "password": 0}).to_list(100)
+    user_map = {u["id"]: u for u in users}
+    
+    players_full = []
+    for pid, pdata in game.get("players", {}).items():
+        user_info = user_map.get(pid, {})
+        players_full.append({
+            "user_id": pid,
+            "callsign": user_info.get("callsign", "Unknown"),
+            **pdata
+        })
+    
+    events = await db.game_events.find({"game_id": game_id}, {"_id": 0}).sort("timestamp", -1).limit(50).to_list(50)
+    missions = await db.missions.find({"game_id": game_id}, {"_id": 0}).to_list(50)
+    support = await db.support_requests.find({"game_id": game_id}, {"_id": 0}).to_list(50)
+    
+    return {
+        **game,
+        "players_full": players_full,
+        "events": events,
+        "all_missions": missions,
+        "all_support": support
+    }
+
+# ============== ADMIN ACTIONS ==============
+
+@api_router.post("/games/{game_id}/score")
+async def update_score(game_id: str, faction: str, points: int, user: dict = Depends(require_admin)):
+    await db.games.update_one({"id": game_id}, {"$inc": {f"scores.{faction}": points}})
+    return {"message": "Score updated"}
+
+@api_router.post("/games/{game_id}/broadcast")
+async def broadcast_message(game_id: str, message: dict, user: dict = Depends(require_admin)):
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "broadcast",
+        "message": message.get("text"),
+        "faction": message.get("faction"),  # None = all
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    return {"message": "Broadcast sent", "event_id": event["id"]}
+
+@api_router.post("/games/{game_id}/supply-drop")
+async def spawn_supply_drop(game_id: str, location: dict, user: dict = Depends(require_admin)):
+    poi_doc = {
+        "id": str(uuid.uuid4()),
+        "type": "supply_drop",
+        "name": "Supply Drop",
+        "lat": location["lat"],
+        "lng": location["lng"],
+        "radius": 15,
+        "faction": None,
+        "status": "active",
+        "captured_by": None,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    }
+    await db.games.update_one({"id": game_id}, {"$push": {"pois": poi_doc}})
+    
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "supply_drop",
+        "lat": location["lat"],
+        "lng": location["lng"],
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    return {"message": "Supply drop spawned", "poi": poi_doc}
+
+# ============== ANALYTICS ROUTES ==============
+
+@api_router.get("/analytics/games")
+async def get_game_analytics(user: dict = Depends(require_admin)):
+    total_games = await db.games.count_documents({})
+    active_games = await db.games.count_documents({"status": "active"})
+    completed_games = await db.games.count_documents({"status": "ended"})
+    
+    # Get recent games
+    recent = await db.games.find({}, {"_id": 0, "players": 0}).sort("created_at", -1).limit(10).to_list(10)
+    
+    return {
+        "total_games": total_games,
+        "active_games": active_games,
+        "completed_games": completed_games,
+        "recent_games": recent
+    }
+
+@api_router.get("/analytics/players")
+async def get_player_analytics(user: dict = Depends(require_admin)):
+    total_players = await db.users.count_documents({})
+    total_teams = await db.teams.count_documents({})
+    
+    # Top players by points
+    top_players = await db.users.find(
+        {},
+        {"_id": 0, "password": 0}
+    ).sort("stats.total_points", -1).limit(10).to_list(10)
+    
+    return {
+        "total_players": total_players,
+        "total_teams": total_teams,
+        "top_players": top_players
+    }
+
+# ============== ROOT & HEALTH ==============
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Gremlins WarOps API", "version": "1.0.0"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+@api_router.get("/health")
+async def health():
+    return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
+# Include router
 app.include_router(api_router)
 
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -76,13 +871,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
