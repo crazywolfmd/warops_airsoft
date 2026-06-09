@@ -103,8 +103,26 @@ Dual notification system implemented:
 ## In-Game Purchases (June 2026)
 - Shop button added to Active Game HUD
 - Only perks with `purchasable_in_game: true` appear in the in-game shop
+- **Admin can toggle purchasable perks per game** in Settings tab
 - Supports both Stripe and PayPal payments
 - Purchases immediately added to player inventory
+
+## Medic System (June 2026)
+- **Game Master assigns Medic role** to players via Admin Command Center > Players tab
+- **Multiple medics allowed** per team/game
+- **Medic "HEAL" button** appears in active game HUD for designated medics
+- **6-digit heal code** generated with 5-minute expiry
+- **Wounded player enters code** to use their Med Kit
+- **Self-heal prevention**: Medics cannot use their own codes
+- All heal codes logged for accountability
+
+### Medic Flow:
+```
+1. GM assigns medic via Admin Command > Players tab
+2. Medic (alive) clicks HEAL button → gets 6-digit code (e.g., "847291")
+3. Medic tells code to wounded teammate
+4. Wounded player enters code → Med Kit consumed → Player revived
+```
 
 ## Admin Credentials
 - **Email**: superadmin@warops.com
@@ -119,4 +137,3 @@ Dual notification system implemented:
 6. Tournament mode with league rankings
 7. Spectator mode for eliminated players
 8. Gift perks feature
-9. Admin control to toggle purchasable_in_game per perk per game
