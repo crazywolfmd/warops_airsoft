@@ -79,28 +79,44 @@ Build a dark-theme tactical web platform for organizing and running Airsoft tact
 
 ## Pricing Summary
 
-| Item | Price | Notes |
-|------|-------|-------|
-| Med Kit | $1.00 | Instant revive |
-| Artillery Strike | $3.00 | Area fire support |
-| EMP Strike | $2.00 | Disables enemy electronics |
-| Spy | $5.00 | Reveals enemies for 10s (1x per game) |
-| Starter Pack | $5.00 | First purchase only, worth $10 |
-| Pro Pack | $25.00 | Unlimited, worth $38 |
-| Bulk (10+) | -10% | Same perk type |
+| Item | Price | Notes | In-Game Purchase |
+|------|-------|-------|-----------------|
+| Med Kit | $1.00 | Instant revive | ✅ Yes |
+| Artillery Strike | $3.00 | Area fire support | ✅ Yes |
+| EMP Strike | $2.00 | Disables enemy electronics | ❌ No |
+| Spy | $5.00 | Reveals enemies for 10s (1x per game) | ❌ No |
+| Starter Pack | $5.00 | First purchase only, worth $10 | Shop only |
+| Pro Pack | $25.00 | Unlimited, worth $38 | Shop only |
+| Bulk (10+) | -10% | Same perk type | Shop only |
+
+## Push Notifications (June 2026)
+Dual notification system implemented:
+- **Browser Push Notifications**: For when app is in background (requires permission)
+- **In-App Toast Notifications**: Real-time alerts within the app
+
+### Notified Events:
+- Game Started / Paused / Ended
+- Zone Captured (ally or enemy)
+- Admin Broadcasts
+- New Missions / Team Missions
+
+## In-Game Purchases (June 2026)
+- Shop button added to Active Game HUD
+- Only perks with `purchasable_in_game: true` appear in the in-game shop
+- Supports both Stripe and PayPal payments
+- Purchases immediately added to player inventory
 
 ## Admin Credentials
 - **Email**: superadmin@warops.com
 - **Password**: admin123
 
 ## Next Tasks (Backlog)
-1. Push notifications for mobile alerts
-2. Add in-game perk purchase flow (during active game)
-3. Add subscription/season pass options
-4. Build perk usage analytics for admins
-5. Add referral/affiliate program
-6. Pre-game lobby chat for team strategy
-7. Game history/replay viewing system
-8. Tournament mode with league rankings
-9. Spectator mode for eliminated players
-10. Gift perks feature
+1. Add subscription/season pass options
+2. Build perk usage analytics for admins
+3. Add referral/affiliate program
+4. Pre-game lobby chat for team strategy
+5. Game history/replay viewing system
+6. Tournament mode with league rankings
+7. Spectator mode for eliminated players
+8. Gift perks feature
+9. Admin control to toggle purchasable_in_game per perk per game

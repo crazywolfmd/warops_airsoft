@@ -669,17 +669,18 @@ export default function ActiveGamePage() {
       </div>
 
       {/* HUD Overlay - Bottom (Controls) */}
-      <div className="hud-overlay bottom-0 left-0 right-0 p-4 safe-bottom">
-        <div className="flex items-end justify-between gap-4">
+      <div className="hud-overlay bottom-0 left-0 right-0 px-2 sm:px-4 pb-4 safe-bottom">
+        <div className="flex items-end justify-between gap-2 sm:gap-4">
           {/* Support buttons */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 flex-shrink-0">
             <button
               onClick={() => setShowSupport(true)}
               disabled={isDown}
-              className="glow-btn glow-btn-danger w-14 h-14 flex items-center justify-center disabled:opacity-50"
+              className="glow-btn glow-btn-danger w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center disabled:opacity-50"
               data-testid="call-support-btn"
             >
-              <Phone size={24} />
+              <Phone size={20} className="sm:hidden" />
+              <Phone size={24} className="hidden sm:block" />
             </button>
             <span className="text-xs text-center text-text-secondary">SUPPORT</span>
           </div>
@@ -730,27 +731,29 @@ export default function ActiveGamePage() {
           </div>
 
           {/* Perks button */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 flex-shrink-0">
             <button
               onClick={() => setShowPerks(true)}
               disabled={isDown}
-              className="glow-btn w-14 h-14 flex items-center justify-center disabled:opacity-50"
+              className="glow-btn w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center disabled:opacity-50"
               data-testid="perks-btn"
             >
-              <Lightning size={24} />
+              <Lightning size={20} className="sm:hidden" />
+              <Lightning size={24} className="hidden sm:block" />
             </button>
             <span className="text-xs text-center text-text-secondary">PERKS</span>
           </div>
 
           {/* Shop button for in-game purchases */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 flex-shrink-0">
             <button
               onClick={() => setShowShop(true)}
               disabled={isDown}
-              className="glow-btn glow-btn-ally w-14 h-14 flex items-center justify-center disabled:opacity-50 relative"
+              className="glow-btn glow-btn-ally w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center disabled:opacity-50 relative"
               data-testid="shop-btn"
             >
-              <ShoppingCart size={24} />
+              <ShoppingCart size={20} className="sm:hidden" />
+              <ShoppingCart size={24} className="hidden sm:block" />
               {inventory?.inventory && Object.values(inventory.inventory).reduce((a,b) => a+b, 0) > 0 && (
                 <span className="absolute -top-1 -right-1 w-5 h-5 bg-primary text-background text-xs font-bold rounded-full flex items-center justify-center">
                   {Object.values(inventory.inventory).reduce((a,b) => a+b, 0)}
