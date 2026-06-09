@@ -531,6 +531,16 @@ async def start_game(game_id: str, user: dict = Depends(require_admin)):
     )
     if result.modified_count == 0:
         raise HTTPException(status_code=400, detail="Game cannot be started")
+    
+    # Log game start event for notifications
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "game_started",
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
     return {"message": "Game started"}
 
 @api_router.post("/games/{game_id}/pause")
@@ -541,6 +551,16 @@ async def pause_game(game_id: str, user: dict = Depends(require_admin)):
     )
     if result.modified_count == 0:
         raise HTTPException(status_code=400, detail="Game cannot be paused")
+    
+    # Log game pause event
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "game_paused",
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
     return {"message": "Game paused"}
 
 @api_router.post("/games/{game_id}/resume")
@@ -551,6 +571,16 @@ async def resume_game(game_id: str, user: dict = Depends(require_admin)):
     )
     if result.modified_count == 0:
         raise HTTPException(status_code=400, detail="Game cannot be resumed")
+    
+    # Log game resume event (treated as started again)
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "game_started",
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
     return {"message": "Game resumed"}
 
 @api_router.post("/games/{game_id}/end")
@@ -561,6 +591,16 @@ async def end_game(game_id: str, user: dict = Depends(require_admin)):
     )
     if result.modified_count == 0:
         raise HTTPException(status_code=400, detail="Game cannot be ended")
+    
+    # Log game end event
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "game_ended",
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
     return {"message": "Game ended"}
 
 # ============== POI & ZONE ROUTES ==============
@@ -699,6 +739,19 @@ async def create_mission(game_id: str, mission: MissionCreate, user: dict = Depe
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.missions.insert_one(mission_doc)
+    
+    # Log mission event for notifications
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "mission_assigned",
+        "title": mission.title,
+        "faction": mission.faction,
+        "mission_id": mission_id,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
     return {k: v for k, v in mission_doc.items() if k != "_id"}
 
 @api_router.get("/games/{game_id}/missions", response_model=List[MissionResponse])
@@ -1159,10 +1212,10 @@ async def health():
 
 # Perk and Pack Definitions
 PERKS = {
-    "med_kit": {"name": "Med Kit", "description": "Instant health restoration", "price": 1.00},
-    "artillery": {"name": "Artillery Strike", "description": "Call in fire support on marked area", "price": 3.00},
-    "emp": {"name": "EMP Strike", "description": "Disable enemy electronics - they see naked map only", "price": 2.00},
-    "spy": {"name": "Spy", "description": "Reveal enemy positions for 10 seconds (once per game)", "price": 5.00}
+    "med_kit": {"name": "Med Kit", "description": "Instant health restoration", "price": 1.00, "purchasable_in_game": True},
+    "artillery": {"name": "Artillery Strike", "description": "Call in fire support on marked area", "price": 3.00, "purchasable_in_game": True},
+    "emp": {"name": "EMP Strike", "description": "Disable enemy electronics - they see naked map only", "price": 2.00, "purchasable_in_game": False},
+    "spy": {"name": "Spy", "description": "Reveal enemy positions for 10 seconds (once per game)", "price": 5.00, "purchasable_in_game": False}
 }
 
 PACKS = {

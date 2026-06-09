@@ -364,3 +364,54 @@ code, .mono {
   border-left: none;
   border-top: none;
 }
+
+/* Safe area padding for mobile devices with watermark */
+.safe-bottom {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 1rem));
+}
+
+@media (max-width: 768px) {
+  .safe-bottom {
+    padding-bottom: max(4rem, calc(env(safe-area-inset-bottom, 1rem) + 3rem));
+  }
+  
+  /* Extra bottom padding for pages with bottom navigation/controls */
+  .mobile-safe-area {
+    padding-bottom: 5rem;
+  }
+  
+  /* Global fix for watermark overlap on mobile */
+  main, .min-h-screen {
+    padding-bottom: 4rem;
+  }
+  
+  /* Ensure fixed bottom elements clear the watermark */
+  .fixed.bottom-0 {
+    bottom: 3.5rem;
+  }
+}
+
+/* Notification toast styles */
+.notification-toast {
+  animation: slideInRight 0.3s ease-out, fadeOut 0.3s ease-in 4.7s forwards;
+}
+
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}

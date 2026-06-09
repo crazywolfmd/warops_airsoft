@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { gameAPI, perkAPI, supportAPI, locationAPI } from '../lib/api';
+import { useNotifications } from '../context/NotificationContext';
+import { gameAPI, perkAPI, supportAPI, locationAPI, paymentAPI } from '../lib/api';
 import { formatCountdown, getFactionColor } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Popup, Circle, Polygon, useMap } from 'react-leaflet';
 import L from 'leaflet';
@@ -22,7 +23,12 @@ import {
   Skull,
   Heart,
   Stack,
-  MapTrifold
+  MapTrifold,
+  ShoppingCart,
+  Bell,
+  BellSlash,
+  CreditCard,
+  PaypalLogo
 } from '@phosphor-icons/react';
 import 'leaflet/dist/leaflet.css';
 
@@ -100,6 +106,7 @@ export default function ActiveGamePage() {
   const { gameId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { notify, requestPushPermission, pushEnabled, pushPermission } = useNotifications();
   
   const [gameState, setGameState] = useState(null);
   const [perksStatus, setPerksStatus] = useState([]);
@@ -107,14 +114,20 @@ export default function ActiveGamePage() {
   const [error, setError] = useState(null);
   const [showPerks, setShowPerks] = useState(false);
   const [showSupport, setShowSupport] = useState(false);
+  const [showShop, setShowShop] = useState(false);
   const [myPosition, setMyPosition] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [mapLayer, setMapLayer] = useState('dark');
   const [respawnCountdown, setRespawnCountdown] = useState(null);
+  const [catalog, setCatalog] = useState(null);
+  const [inventory, setInventory] = useState(null);
+  const [purchasing, setPurchasing] = useState(null);
   
   const pollInterval = useRef(null);
   const locationWatcher = useRef(null);
   const respawnTimer = useRef(null);
+  const lastEventsRef = useRef(new Set());
+  const lastGameStatusRef = useRef(null);
 
   // Fetch game state
   const fetchGameState = useCallback(async () => {
@@ -123,18 +136,62 @@ export default function ActiveGamePage() {
         gameAPI.getState(gameId),
         perkAPI.getStatus(gameId).catch(() => ({ data: [] })),
       ]);
-      setGameState(stateRes.data);
+      
+      const newState = stateRes.data;
+      setGameState(newState);
       setPerksStatus(perksRes.data);
       
       // Update respawn countdown from server
-      if (stateRes.data.my_respawn_seconds !== null && stateRes.data.my_respawn_seconds > 0) {
-        setRespawnCountdown(stateRes.data.my_respawn_seconds);
-      } else if (stateRes.data.my_status === 'alive') {
+      if (newState.my_respawn_seconds !== null && newState.my_respawn_seconds > 0) {
+        setRespawnCountdown(newState.my_respawn_seconds);
+      } else if (newState.my_status === 'alive') {
         setRespawnCountdown(null);
       }
       
-      // Check for new broadcasts
-      const broadcasts = stateRes.data.events?.filter(e => e.type === 'broadcast') || [];
+      // Check for game status changes
+      if (lastGameStatusRef.current && lastGameStatusRef.current !== newState.status) {
+        if (newState.status === 'active' && lastGameStatusRef.current !== 'active') {
+          notify('game_started', 'The operation has begun! Good luck, soldier.');
+        } else if (newState.status === 'paused') {
+          notify('game_paused', 'Game paused by Game Master');
+        } else if (newState.status === 'ended') {
+          notify('game_ended', 'Operation complete! Check the final scores.');
+        }
+      }
+      lastGameStatusRef.current = newState.status;
+      
+      // Check for new events (broadcasts, zone captures, missions)
+      const events = newState.events || [];
+      events.forEach(event => {
+        if (lastEventsRef.current.has(event.id)) return;
+        lastEventsRef.current.add(event.id);
+        
+        // Only process recent events (within last 10 seconds)
+        const eventTime = new Date(event.timestamp);
+        const now = new Date();
+        if (now - eventTime > 10000) return;
+        
+        if (event.type === 'broadcast') {
+          notify('broadcast', event.message, { title: `${event.sender_callsign || 'Admin'} Broadcast` });
+        } else if (event.type === 'zone_capture') {
+          const isAlly = event.faction === newState.my_faction;
+          notify(
+            isAlly ? 'zone_captured_ally' : 'zone_captured_enemy',
+            isAlly ? `Your team captured a zone!` : `Enemy captured a zone!`
+          );
+        } else if (event.type === 'mission_assigned') {
+          notify('mission_new', event.title || 'New mission available');
+        }
+      });
+      
+      // Keep only recent events in the set (memory cleanup)
+      if (lastEventsRef.current.size > 100) {
+        const arr = Array.from(lastEventsRef.current);
+        lastEventsRef.current = new Set(arr.slice(-50));
+      }
+      
+      // Legacy notifications (for in-game display)
+      const broadcasts = events.filter(e => e.type === 'broadcast') || [];
       if (broadcasts.length > 0) {
         const latestBroadcast = broadcasts[0];
         if (!notifications.find(n => n.id === latestBroadcast.id)) {
@@ -149,7 +206,7 @@ export default function ActiveGamePage() {
     } finally {
       setLoading(false);
     }
-  }, [gameId, navigate, notifications]);
+  }, [gameId, navigate, notifications, notify]);
 
   // Start GPS tracking
   const startLocationTracking = useCallback(() => {
@@ -193,6 +250,7 @@ export default function ActiveGamePage() {
   useEffect(() => {
     fetchGameState();
     startLocationTracking();
+    fetchShopData();
     
     // Poll every 3 seconds
     pollInterval.current = setInterval(fetchGameState, 3000);
@@ -203,6 +261,50 @@ export default function ActiveGamePage() {
       if (respawnTimer.current) clearInterval(respawnTimer.current);
     };
   }, [fetchGameState, startLocationTracking]);
+
+  // Fetch shop data for in-game purchases
+  const fetchShopData = async () => {
+    try {
+      const [catalogRes, inventoryRes] = await Promise.all([
+        paymentAPI.getCatalog(),
+        paymentAPI.getInventory()
+      ]);
+      setCatalog(catalogRes.data);
+      setInventory(inventoryRes.data);
+    } catch (err) {
+      console.error('Failed to fetch shop data:', err);
+    }
+  };
+
+  // Handle in-game perk purchase
+  const handleInGamePurchase = async (perkType, paymentMethod = 'stripe') => {
+    setPurchasing(perkType);
+    
+    try {
+      if (paymentMethod === 'stripe') {
+        const res = await paymentAPI.stripePerkCheckout({
+          perk_type: perkType,
+          quantity: 1,
+          game_id: gameId,
+          origin_url: window.location.origin
+        });
+        window.location.href = res.data.checkout_url;
+      } else if (paymentMethod === 'paypal') {
+        const res = await paymentAPI.paypalPerkCreateOrder({
+          perk_type: perkType,
+          quantity: 1,
+          game_id: gameId,
+          origin_url: window.location.origin
+        });
+        if (res.data.approve_url) {
+          window.location.href = res.data.approve_url;
+        }
+      }
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Purchase failed');
+      setPurchasing(null);
+    }
+  };
 
   // Activate perk
   const handleActivatePerk = async (perkType) => {
@@ -419,7 +521,7 @@ export default function ActiveGamePage() {
         <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center">
           <div className="text-center">
             <Skull size={64} className="mx-auto mb-4 text-enemy" />
-            <h2 className="font-heading text-2xl text-enemy mb-2">YOU'RE DOWN</h2>
+            <h2 className="font-heading text-2xl text-enemy mb-2">YOU&apos;RE DOWN</h2>
             {respawnCountdown !== null && respawnCountdown > 0 ? (
               <>
                 <p className="text-text-secondary mb-4">Respawn in</p>
@@ -622,7 +724,7 @@ export default function ActiveGamePage() {
                 data-testid="report-elimination-btn"
               >
                 <Skull size={16} />
-                I'M HIT
+                I&apos;M HIT
               </button>
             )}
           </div>
@@ -638,6 +740,24 @@ export default function ActiveGamePage() {
               <Lightning size={24} />
             </button>
             <span className="text-xs text-center text-text-secondary">PERKS</span>
+          </div>
+
+          {/* Shop button for in-game purchases */}
+          <div className="flex flex-col gap-2">
+            <button
+              onClick={() => setShowShop(true)}
+              disabled={isDown}
+              className="glow-btn glow-btn-ally w-14 h-14 flex items-center justify-center disabled:opacity-50 relative"
+              data-testid="shop-btn"
+            >
+              <ShoppingCart size={24} />
+              {inventory?.inventory && Object.values(inventory.inventory).reduce((a,b) => a+b, 0) > 0 && (
+                <span className="absolute -top-1 -right-1 w-5 h-5 bg-primary text-background text-xs font-bold rounded-full flex items-center justify-center">
+                  {Object.values(inventory.inventory).reduce((a,b) => a+b, 0)}
+                </span>
+              )}
+            </button>
+            <span className="text-xs text-center text-text-secondary">SHOP</span>
           </div>
         </div>
       </div>
@@ -747,6 +867,138 @@ export default function ActiveGamePage() {
                   <p className="text-xs text-text-secondary">Request ammunition resupply</p>
                 </div>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-Game Shop Modal */}
+      {showShop && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70" data-testid="shop-modal">
+          <div className="tactical-panel p-4 w-full max-w-md bg-panels max-h-[80vh] overflow-y-auto mobile-safe-area">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-heading text-lg text-primary">TACTICAL SHOP</h3>
+              <button onClick={() => setShowShop(false)} className="text-text-secondary hover:text-white">
+                <X size={24} />
+              </button>
+            </div>
+
+            {/* Current Inventory */}
+            {inventory?.inventory && Object.keys(inventory.inventory).length > 0 && (
+              <div className="mb-4 p-3 bg-panels/50 border border-white/10">
+                <p className="text-xs text-text-secondary mb-2">YOUR INVENTORY</p>
+                <div className="flex flex-wrap gap-2">
+                  {Object.entries(inventory.inventory).map(([type, count]) => (
+                    count > 0 && (
+                      <span key={type} className="px-2 py-1 bg-primary/20 text-primary text-xs font-mono">
+                        {type.replace('_', ' ').toUpperCase()}: {count}
+                      </span>
+                    )
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Available Perks for Purchase */}
+            <div className="space-y-3">
+              <p className="text-xs text-text-secondary">AVAILABLE FOR PURCHASE</p>
+              {catalog?.perks && Object.entries(catalog.perks)
+                .filter(([_, perk]) => perk.purchasable_in_game)
+                .map(([type, perk]) => {
+                  const Icon = {
+                    med_kit: FirstAidKit,
+                    artillery: Target,
+                    emp: Lightning,
+                    spy: Binoculars,
+                  }[type] || Lightning;
+
+                  return (
+                    <div
+                      key={type}
+                      className="p-3 bg-panels border border-white/20 flex items-center gap-3"
+                    >
+                      <div className="w-10 h-10 flex items-center justify-center bg-primary/20 border border-primary">
+                        <Icon size={22} className="text-primary" />
+                      </div>
+                      <div className="flex-1">
+                        <p className="font-heading text-sm">{perk.name}</p>
+                        <p className="text-xs text-text-secondary">{perk.description}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-mono text-primary font-bold">${perk.price.toFixed(2)}</p>
+                        <div className="flex gap-1 mt-1">
+                          {catalog.payment_methods?.includes('stripe') && (
+                            <button
+                              onClick={() => handleInGamePurchase(type, 'stripe')}
+                              disabled={purchasing === type}
+                              className="p-1 bg-[#635BFF]/20 border border-[#635BFF]/50 hover:bg-[#635BFF]/30 transition-colors disabled:opacity-50"
+                              title="Pay with Card"
+                              data-testid={`buy-${type}-stripe`}
+                            >
+                              <CreditCard size={16} className="text-[#635BFF]" />
+                            </button>
+                          )}
+                          {catalog.payment_methods?.includes('paypal') && (
+                            <button
+                              onClick={() => handleInGamePurchase(type, 'paypal')}
+                              disabled={purchasing === type}
+                              className="p-1 bg-[#00457C]/20 border border-[#00457C]/50 hover:bg-[#00457C]/30 transition-colors disabled:opacity-50"
+                              title="Pay with PayPal"
+                              data-testid={`buy-${type}-paypal`}
+                            >
+                              <PaypalLogo size={16} className="text-[#00457C]" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              
+              {catalog?.perks && Object.values(catalog.perks).every(p => !p.purchasable_in_game) && (
+                <p className="text-text-secondary text-sm text-center py-4">
+                  No perks available for in-game purchase
+                </p>
+              )}
+            </div>
+
+            {/* Link to full shop */}
+            <button
+              onClick={() => window.open('/shop', '_blank')}
+              className="w-full mt-4 p-3 border border-primary/30 text-primary text-sm hover:bg-primary/10 transition-colors"
+            >
+              Visit Full Shop for Packs &amp; More
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Notification Permission Banner */}
+      {pushPermission === 'default' && (
+        <div className="fixed bottom-20 left-4 right-4 md:left-auto md:right-4 md:w-80 z-40 safe-bottom">
+          <div className="tactical-panel p-3 bg-panels/95 backdrop-blur-md border-primary/50">
+            <div className="flex items-start gap-3">
+              <Bell size={20} className="text-primary flex-shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <p className="text-sm font-heading">Enable Notifications?</p>
+                <p className="text-xs text-text-secondary mb-2">
+                  Get alerts for zone captures, missions, and broadcasts
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={requestPushPermission}
+                    className="px-3 py-1 bg-primary/20 border border-primary text-primary text-xs hover:bg-primary/30 transition-colors"
+                  >
+                    Enable
+                  </button>
+                  <button
+                    onClick={() => {}} // Just hides it by not doing anything - permission stays 'default'
+                    className="px-3 py-1 border border-white/20 text-text-secondary text-xs hover:bg-white/5 transition-colors"
+                  >
+                    Later
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

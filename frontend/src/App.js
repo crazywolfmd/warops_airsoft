@@ -2,7 +2,9 @@ import React from "react";
 import "@/index.css";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { NotificationProvider } from "./context/NotificationContext";
 import { Toaster } from "sonner";
+import NotificationToasts from "./components/NotificationToasts";
 
 // Pages
 import LoginPage from "./pages/LoginPage";
@@ -231,20 +233,23 @@ function App() {
   return (
     <div className="App scanlines">
       <AuthProvider>
-        <BrowserRouter>
-          <AppRoutes />
-        </BrowserRouter>
-        <Toaster 
-          position="top-right"
-          toastOptions={{
-            style: {
-              background: '#1a1d24',
-              border: '1px solid rgba(0, 255, 156, 0.2)',
-              color: '#ffffff',
-              fontFamily: 'Rajdhani, sans-serif',
-            },
-          }}
-        />
+        <NotificationProvider>
+          <BrowserRouter>
+            <AppRoutes />
+          </BrowserRouter>
+          <NotificationToasts />
+          <Toaster 
+            position="top-right"
+            toastOptions={{
+              style: {
+                background: '#1a1d24',
+                border: '1px solid rgba(0, 255, 156, 0.2)',
+                color: '#ffffff',
+                fontFamily: 'Rajdhani, sans-serif',
+              },
+            }}
+          />
+        </NotificationProvider>
       </AuthProvider>
     </div>
   );
