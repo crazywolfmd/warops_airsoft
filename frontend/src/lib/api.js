@@ -115,9 +115,16 @@ export const analyticsAPI = {
 export const paymentAPI = {
   getCatalog: () => api.get('/payments/catalog'),
   calculatePrice: (perkType, quantity) => api.post('/payments/calculate-price', null, { params: { perk_type: perkType, quantity } }),
+  // Stripe payments
   stripePerkCheckout: (data) => api.post('/payments/stripe/perk/checkout', data),
   stripePackCheckout: (data) => api.post('/payments/stripe/pack/checkout', data),
   stripeStatus: (sessionId) => api.get(`/payments/stripe/status/${sessionId}`),
+  // PayPal payments
+  paypalPerkCreateOrder: (data) => api.post('/payments/paypal/perk/create-order', data),
+  paypalPackCreateOrder: (data) => api.post('/payments/paypal/pack/create-order', data),
+  paypalCaptureOrder: (orderId) => api.post(`/payments/paypal/capture/${orderId}`),
+  paypalStatus: (orderId) => api.get(`/payments/paypal/status/${orderId}`),
+  // Common
   getInventory: () => api.get('/payments/inventory'),
   usePerk: (gameId, perkType) => api.post(`/payments/use-perk/${gameId}`, null, { params: { perk_type: perkType } }),
 };

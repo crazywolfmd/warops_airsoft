@@ -21,6 +21,15 @@ from emergentintegrations.payments.stripe.checkout import (
     CheckoutSessionRequest
 )
 
+# PayPal integration
+from paypalserversdk.paypal_serversdk_client import PaypalServersdkClient
+from paypalserversdk.http.auth.o_auth_2 import ClientCredentialsAuthCredentials
+from paypalserversdk.models.order_request import OrderRequest
+from paypalserversdk.models.checkout_payment_intent import CheckoutPaymentIntent
+from paypalserversdk.models.purchase_unit_request import PurchaseUnitRequest
+from paypalserversdk.models.amount_with_breakdown import AmountWithBreakdown
+from paypalserversdk.logging.configuration.api_logging_configuration import LoggingConfiguration, RequestLoggingConfiguration, ResponseLoggingConfiguration
+
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
@@ -399,10 +408,10 @@ async def create_game(game: GameCreate, user: dict = Depends(require_admin)):
     return {k: v for k, v in game_doc.items() if k not in ["_id", "players", "perks_config"]}
 
 @api_router.get("/games", response_model=List[GameResponse])
-async def list_games(status: Optional[str] = None):
+async def list_games(game_status: Optional[str] = None):
     query = {}
-    if status:
-        query["status"] = status
+    if game_status:
+        query["status"] = game_status
     games = await db.games.find(query, {"_id": 0, "players": 0, "perks_config": 0}).to_list(100)
     return games
 
@@ -832,9 +841,9 @@ async def request_support(game_id: str, req: SupportRequest, user: dict = Depend
     return {k: v for k, v in support_doc.items() if k != "_id"}
 
 @api_router.get("/games/{game_id}/support")
-async def get_support_requests(game_id: str, status: str = "pending"):
+async def get_support_requests(game_id: str, request_status: str = "pending"):
     requests = await db.support_requests.find(
-        {"game_id": game_id, "status": status},
+        {"game_id": game_id, "status": request_status},
         {"_id": 0}
     ).sort("created_at", -1).to_list(50)
     return requests
@@ -1204,14 +1213,48 @@ def get_stripe_checkout(request: Request) -> StripeCheckout:
     webhook_url = f"{host_url}/api/webhook/stripe"
     return StripeCheckout(api_key=api_key, webhook_url=webhook_url)
 
+def get_paypal_client() -> PaypalServersdkClient:
+    """Create PayPal SDK client"""
+    client_id = os.environ.get('PAYPAL_CLIENT_ID')
+    client_secret = os.environ.get('PAYPAL_CLIENT_SECRET')
+    mode = os.environ.get('PAYPAL_MODE', 'sandbox')
+    
+    if not client_id or not client_secret:
+        raise HTTPException(status_code=500, detail="PayPal not configured")
+    
+    from paypalserversdk.configuration import Environment
+    env = Environment.SANDBOX if mode == 'sandbox' else Environment.PRODUCTION
+    
+    client = PaypalServersdkClient(
+        client_credentials_auth_credentials=ClientCredentialsAuthCredentials(
+            o_auth_client_id=client_id,
+            o_auth_client_secret=client_secret
+        ),
+        environment=env,
+        logging_configuration=LoggingConfiguration(
+            log_level=logging.INFO,
+            mask_sensitive_headers=True,
+            request_logging_config=RequestLoggingConfiguration(log_body=False),
+            response_logging_config=ResponseLoggingConfiguration(log_body=False)
+        )
+    )
+    return client
+
 @api_router.get("/payments/catalog")
 async def get_payment_catalog():
     """Get available perks and packs with prices"""
+    # Check which payment methods are available
+    payment_methods = []
+    if os.environ.get('STRIPE_API_KEY'):
+        payment_methods.append("stripe")
+    if os.environ.get('PAYPAL_CLIENT_ID') and os.environ.get('PAYPAL_CLIENT_SECRET'):
+        payment_methods.append("paypal")
+    
     return {
         "perks": PERKS,
         "packs": PACKS,
         "bulk_discount": {"threshold": BULK_DISCOUNT_THRESHOLD, "percent": BULK_DISCOUNT_PERCENT * 100},
-        "payment_methods": ["stripe"]
+        "payment_methods": payment_methods
     }
 
 @api_router.post("/payments/calculate-price")
@@ -1461,6 +1504,232 @@ async def stripe_webhook(request: Request):
     except Exception as e:
         logger.error(f"Webhook error: {e}")
         return {"status": "error"}
+
+# ============== PAYPAL PAYMENT ENDPOINTS ==============
+
+@api_router.post("/payments/paypal/perk/create-order")
+async def paypal_perk_create_order(purchase: PerkPurchaseRequest, user: dict = Depends(get_current_user)):
+    """Create a PayPal order for perk purchase"""
+    if purchase.perk_type not in PERKS:
+        raise HTTPException(status_code=400, detail="Invalid perk type")
+    
+    perk = PERKS[purchase.perk_type]
+    amount = calculate_perk_price(purchase.perk_type, purchase.quantity)
+    
+    try:
+        client = get_paypal_client()
+        
+        order_request = OrderRequest(
+            intent=CheckoutPaymentIntent.CAPTURE,
+            purchase_units=[
+                PurchaseUnitRequest(
+                    amount=AmountWithBreakdown(
+                        currency_code="USD",
+                        value=f"{amount:.2f}"
+                    ),
+                    reference_id=f"perk_{purchase.perk_type}_{purchase.quantity}",
+                    description=f"{purchase.quantity}x {perk['name']}"
+                )
+            ]
+        )
+        
+        orders_controller = client.orders
+        result = orders_controller.create_order({"body": order_request, "prefer": "return=representation"})
+        
+        if result.body:
+            order_id = result.body.id
+            
+            # Save transaction to DB
+            transaction = {
+                "id": str(uuid.uuid4()),
+                "paypal_order_id": order_id,
+                "user_id": user["id"],
+                "type": "perk",
+                "perk_type": purchase.perk_type,
+                "quantity": purchase.quantity,
+                "amount": amount,
+                "currency": "usd",
+                "status": "pending",
+                "payment_method": "paypal",
+                "game_id": purchase.game_id,
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+            await db.payment_transactions.insert_one(transaction)
+            
+            # Find the approval URL
+            approve_url = None
+            for link in result.body.links:
+                if link.rel == "approve":
+                    approve_url = link.href
+                    break
+            
+            return {
+                "order_id": order_id,
+                "approve_url": approve_url,
+                "amount": amount,
+                "perk": perk["name"],
+                "quantity": purchase.quantity
+            }
+        else:
+            raise HTTPException(status_code=500, detail="Failed to create PayPal order")
+            
+    except Exception as e:
+        logger.error(f"PayPal order creation error: {e}")
+        raise HTTPException(status_code=500, detail=f"PayPal error: {str(e)}")
+
+@api_router.post("/payments/paypal/pack/create-order")
+async def paypal_pack_create_order(purchase: PackPurchaseRequest, user: dict = Depends(get_current_user)):
+    """Create a PayPal order for pack purchase"""
+    if purchase.pack_type not in PACKS:
+        raise HTTPException(status_code=400, detail="Invalid pack type")
+    
+    pack = PACKS[purchase.pack_type]
+    
+    # Check first-time only restriction
+    if pack.get("first_time_only"):
+        existing = await db.payment_transactions.find_one({
+            "user_id": user["id"],
+            "pack_type": purchase.pack_type,
+            "status": "paid"
+        })
+        if existing:
+            raise HTTPException(status_code=400, detail="Starter Pack can only be purchased once")
+    
+    amount = pack["price"]
+    
+    try:
+        client = get_paypal_client()
+        
+        order_request = OrderRequest(
+            intent=CheckoutPaymentIntent.CAPTURE,
+            purchase_units=[
+                PurchaseUnitRequest(
+                    amount=AmountWithBreakdown(
+                        currency_code="USD",
+                        value=f"{amount:.2f}"
+                    ),
+                    reference_id=f"pack_{purchase.pack_type}",
+                    description=pack["name"]
+                )
+            ]
+        )
+        
+        orders_controller = client.orders
+        result = orders_controller.create_order({"body": order_request, "prefer": "return=representation"})
+        
+        if result.body:
+            order_id = result.body.id
+            
+            # Save transaction to DB
+            transaction = {
+                "id": str(uuid.uuid4()),
+                "paypal_order_id": order_id,
+                "user_id": user["id"],
+                "type": "pack",
+                "pack_type": purchase.pack_type,
+                "contents": pack["contents"],
+                "amount": amount,
+                "currency": "usd",
+                "status": "pending",
+                "payment_method": "paypal",
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+            await db.payment_transactions.insert_one(transaction)
+            
+            # Find the approval URL
+            approve_url = None
+            for link in result.body.links:
+                if link.rel == "approve":
+                    approve_url = link.href
+                    break
+            
+            return {
+                "order_id": order_id,
+                "approve_url": approve_url,
+                "amount": amount,
+                "pack": pack["name"],
+                "contents": pack["contents"]
+            }
+        else:
+            raise HTTPException(status_code=500, detail="Failed to create PayPal order")
+            
+    except Exception as e:
+        logger.error(f"PayPal order creation error: {e}")
+        raise HTTPException(status_code=500, detail=f"PayPal error: {str(e)}")
+
+@api_router.post("/payments/paypal/capture/{order_id}")
+async def paypal_capture_order(order_id: str, user: dict = Depends(get_current_user)):
+    """Capture a PayPal order after buyer approval"""
+    try:
+        client = get_paypal_client()
+        orders_controller = client.orders
+        
+        result = orders_controller.capture_order({"id": order_id, "prefer": "return=representation"})
+        
+        if result.body and result.body.status == "COMPLETED":
+            # Find the transaction and update it
+            transaction = await db.payment_transactions.find_one({"paypal_order_id": order_id})
+            
+            if transaction:
+                # Update transaction status
+                await db.payment_transactions.update_one(
+                    {"paypal_order_id": order_id},
+                    {"$set": {"status": "paid", "paid_at": datetime.now(timezone.utc).isoformat()}}
+                )
+                
+                # Add perks to user inventory
+                if transaction.get("type") == "perk":
+                    perk_type = transaction.get("perk_type")
+                    quantity = transaction.get("quantity", 1)
+                    await db.users.update_one(
+                        {"id": transaction["user_id"]},
+                        {"$inc": {f"inventory.{perk_type}": quantity}}
+                    )
+                elif transaction.get("type") == "pack":
+                    contents = transaction.get("contents", {})
+                    for perk_type, qty in contents.items():
+                        await db.users.update_one(
+                            {"id": transaction["user_id"]},
+                            {"$inc": {f"inventory.{perk_type}": qty}}
+                        )
+            
+            return {
+                "status": "completed",
+                "order_id": order_id,
+                "message": "Payment captured successfully"
+            }
+        else:
+            return {
+                "status": "failed",
+                "order_id": order_id,
+                "message": "Payment capture failed"
+            }
+            
+    except Exception as e:
+        logger.error(f"PayPal capture error: {e}")
+        raise HTTPException(status_code=500, detail=f"PayPal capture error: {str(e)}")
+
+@api_router.get("/payments/paypal/status/{order_id}")
+async def paypal_order_status(order_id: str, user: dict = Depends(get_current_user)):
+    """Check PayPal order status"""
+    try:
+        client = get_paypal_client()
+        orders_controller = client.orders
+        
+        result = orders_controller.get_order({"id": order_id})
+        
+        if result.body:
+            return {
+                "order_id": order_id,
+                "status": result.body.status,
+                "payer": result.body.payer.email_address if result.body.payer else None
+            }
+        else:
+            raise HTTPException(status_code=404, detail="Order not found")
+            
+    except Exception as e:
+        logger.error(f"PayPal status check error: {e}")
+        raise HTTPException(status_code=500, detail=f"PayPal error: {str(e)}")
 
 # ============== ADMIN PAYMENT ANALYTICS ==============
 

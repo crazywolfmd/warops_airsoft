@@ -16,7 +16,8 @@ import {
   SignOut,
   MapTrifold,
   Trophy,
-  Clock
+  Clock,
+  CreditCard
 } from '@phosphor-icons/react';
 
 export default function AdminDashboardPage() {
@@ -223,7 +224,7 @@ export default function AdminDashboardPage() {
         {/* Quick Actions */}
         <div>
           <h2 className="font-heading text-lg mb-4">QUICK ACTIONS</h2>
-          <div className="grid sm:grid-cols-3 gap-4">
+          <div className="grid sm:grid-cols-2 md:grid-cols-4 gap-4">
             <Link
               to="/admin/games/new"
               className="tactical-panel p-4 flex items-center gap-3 hover:border-primary/50 transition-colors"
@@ -237,6 +238,14 @@ export default function AdminDashboardPage() {
             >
               <ChartLine size={24} className="text-ally" />
               <span>View Analytics</span>
+            </Link>
+            <Link
+              to="/admin/payments"
+              className="tactical-panel p-4 flex items-center gap-3 hover:border-primary/50 transition-colors"
+              data-testid="admin-payments-link"
+            >
+              <CreditCard size={24} className="text-neutral" />
+              <span>Payment Analytics</span>
             </Link>
             <Link
               to="/games"

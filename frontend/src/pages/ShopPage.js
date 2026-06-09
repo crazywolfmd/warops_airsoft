@@ -15,7 +15,9 @@ import {
   Plus,
   CheckCircle,
   Tag,
-  Star
+  Star,
+  X,
+  PaypalLogo
 } from '@phosphor-icons/react';
 
 const PERK_ICONS = {
@@ -46,9 +48,12 @@ export default function ShopPage() {
     spy: 1
   });
   const [activeTab, setActiveTab] = useState('perks');
+  const [paymentModal, setPaymentModal] = useState(null); // {type: 'perk'|'pack', item: string, quantity?: number}
   
   // Check for success/cancel from payment
   const paymentSuccess = searchParams.get('session_id');
+  const paypalOrderId = searchParams.get('paypal_order_id');
+  const paymentCancelled = searchParams.get('cancelled');
 
   useEffect(() => {
     fetchData();
@@ -56,10 +61,27 @@ export default function ShopPage() {
 
   useEffect(() => {
     if (paymentSuccess) {
-      // Verify payment and refresh inventory
+      // Verify Stripe payment and refresh inventory
       verifyPayment(paymentSuccess);
     }
-  }, [paymentSuccess]);
+    if (paypalOrderId) {
+      // Capture PayPal payment
+      capturePayPalOrder(paypalOrderId);
+    }
+  }, [paymentSuccess, paypalOrderId]);
+
+  const capturePayPalOrder = async (orderId) => {
+    try {
+      const res = await paymentAPI.paypalCaptureOrder(orderId);
+      if (res.data.status === 'completed') {
+        // Refresh inventory
+        const inventoryRes = await paymentAPI.getInventory();
+        setInventory(inventoryRes.data);
+      }
+    } catch (err) {
+      console.error('PayPal capture failed:', err);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -89,39 +111,67 @@ export default function ShopPage() {
     }
   };
 
-  const handlePerkPurchase = async (perkType) => {
+  const handlePerkPurchase = async (perkType, paymentMethod = 'stripe') => {
     const quantity = quantities[perkType];
     setPurchasing(perkType);
+    setPaymentModal(null);
     
     try {
-      const res = await paymentAPI.stripePerkCheckout({
-        perk_type: perkType,
-        quantity,
-        origin_url: window.location.origin
-      });
-      
-      // Redirect to Stripe checkout
-      window.location.href = res.data.checkout_url;
+      if (paymentMethod === 'stripe') {
+        const res = await paymentAPI.stripePerkCheckout({
+          perk_type: perkType,
+          quantity,
+          origin_url: window.location.origin
+        });
+        // Redirect to Stripe checkout
+        window.location.href = res.data.checkout_url;
+      } else if (paymentMethod === 'paypal') {
+        const res = await paymentAPI.paypalPerkCreateOrder({
+          perk_type: perkType,
+          quantity,
+          origin_url: window.location.origin
+        });
+        // Redirect to PayPal approval
+        if (res.data.approve_url) {
+          // Add return URL params for PayPal
+          const returnUrl = `${window.location.origin}/shop?paypal_order_id=${res.data.order_id}`;
+          window.location.href = res.data.approve_url;
+        }
+      }
     } catch (err) {
       alert(err.response?.data?.detail || 'Purchase failed');
       setPurchasing(null);
     }
   };
 
-  const handlePackPurchase = async (packType) => {
+  const handlePackPurchase = async (packType, paymentMethod = 'stripe') => {
     setPurchasing(packType);
+    setPaymentModal(null);
     
     try {
-      const res = await paymentAPI.stripePackCheckout({
-        pack_type: packType,
-        origin_url: window.location.origin
-      });
-      
-      window.location.href = res.data.checkout_url;
+      if (paymentMethod === 'stripe') {
+        const res = await paymentAPI.stripePackCheckout({
+          pack_type: packType,
+          origin_url: window.location.origin
+        });
+        window.location.href = res.data.checkout_url;
+      } else if (paymentMethod === 'paypal') {
+        const res = await paymentAPI.paypalPackCreateOrder({
+          pack_type: packType,
+          origin_url: window.location.origin
+        });
+        if (res.data.approve_url) {
+          window.location.href = res.data.approve_url;
+        }
+      }
     } catch (err) {
       alert(err.response?.data?.detail || 'Purchase failed');
       setPurchasing(null);
     }
+  };
+
+  const openPaymentModal = (type, item, quantity = null) => {
+    setPaymentModal({ type, item, quantity });
   };
 
   const updateQuantity = (perkType, delta) => {
@@ -171,11 +221,21 @@ export default function ShopPage() {
       </header>
 
       {/* Payment Success Banner */}
-      {paymentSuccess && (
+      {(paymentSuccess || paypalOrderId) && (
         <div className="bg-primary/20 border-b border-primary p-4">
           <div className="max-w-7xl mx-auto flex items-center gap-3">
             <CheckCircle size={24} className="text-primary" />
             <span className="text-primary">Payment successful! Your items have been added to your inventory.</span>
+          </div>
+        </div>
+      )}
+
+      {/* Payment Cancelled Banner */}
+      {paymentCancelled && (
+        <div className="bg-enemy/20 border-b border-enemy p-4">
+          <div className="max-w-7xl mx-auto flex items-center gap-3">
+            <X size={24} className="text-enemy" />
+            <span className="text-enemy">Payment was cancelled. No charges were made.</span>
           </div>
         </div>
       )}
@@ -297,7 +357,7 @@ export default function ShopPage() {
                       )}
                     </div>
                     <button
-                      onClick={() => handlePerkPurchase(type)}
+                      onClick={() => openPaymentModal('perk', type, qty)}
                       disabled={purchasing === type}
                       className="glow-btn px-6 py-2 flex items-center gap-2 disabled:opacity-50"
                       data-testid={`buy-${type}-btn`}
@@ -375,7 +435,7 @@ export default function ShopPage() {
 
                   {/* Buy Button */}
                   <button
-                    onClick={() => handlePackPurchase(type)}
+                    onClick={() => openPaymentModal('pack', type)}
                     disabled={purchasing === type || !canPurchase}
                     className={`w-full py-3 flex items-center justify-center gap-2 font-heading ${
                       canPurchase 
@@ -437,6 +497,75 @@ export default function ShopPage() {
           </div>
         )}
       </main>
+
+      {/* Payment Method Modal */}
+      {paymentModal && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+          <div className="tactical-panel p-6 max-w-md w-full relative">
+            <button
+              onClick={() => setPaymentModal(null)}
+              className="absolute top-4 right-4 text-text-secondary hover:text-white"
+            >
+              <X size={24} />
+            </button>
+            
+            <h3 className="font-heading text-xl mb-2">SELECT PAYMENT METHOD</h3>
+            <p className="text-text-secondary text-sm mb-6">
+              Choose how you&apos;d like to pay for your 
+              {paymentModal.type === 'perk' 
+                ? ` ${paymentModal.quantity || 1}x ${paymentModal.item.replace('_', ' ')}`
+                : ` ${paymentModal.item.replace('_', ' ')}`
+              }
+            </p>
+
+            <div className="space-y-3">
+              {/* Stripe Option */}
+              {catalog?.payment_methods?.includes('stripe') && (
+                <button
+                  onClick={() => paymentModal.type === 'perk' 
+                    ? handlePerkPurchase(paymentModal.item, 'stripe')
+                    : handlePackPurchase(paymentModal.item, 'stripe')
+                  }
+                  className="w-full p-4 bg-panels border border-white/20 hover:border-primary/50 flex items-center gap-4 transition-colors"
+                  data-testid="payment-stripe-btn"
+                >
+                  <div className="w-12 h-12 bg-[#635BFF]/20 flex items-center justify-center rounded">
+                    <CreditCard size={28} className="text-[#635BFF]" />
+                  </div>
+                  <div className="text-left flex-1">
+                    <p className="font-heading text-lg">Credit / Debit Card</p>
+                    <p className="text-xs text-text-secondary">Powered by Stripe</p>
+                  </div>
+                </button>
+              )}
+
+              {/* PayPal Option */}
+              {catalog?.payment_methods?.includes('paypal') && (
+                <button
+                  onClick={() => paymentModal.type === 'perk' 
+                    ? handlePerkPurchase(paymentModal.item, 'paypal')
+                    : handlePackPurchase(paymentModal.item, 'paypal')
+                  }
+                  className="w-full p-4 bg-panels border border-white/20 hover:border-[#00457C]/50 flex items-center gap-4 transition-colors"
+                  data-testid="payment-paypal-btn"
+                >
+                  <div className="w-12 h-12 bg-[#00457C]/20 flex items-center justify-center rounded">
+                    <PaypalLogo size={28} className="text-[#00457C]" />
+                  </div>
+                  <div className="text-left flex-1">
+                    <p className="font-heading text-lg">PayPal</p>
+                    <p className="text-xs text-text-secondary">Pay with your PayPal account</p>
+                  </div>
+                </button>
+              )}
+            </div>
+
+            <p className="text-xs text-text-disabled text-center mt-4">
+              All transactions are secure and encrypted
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

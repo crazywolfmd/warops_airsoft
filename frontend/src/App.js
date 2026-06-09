@@ -20,6 +20,7 @@ import AdminCommandPage from "./pages/AdminCommandPage";
 import AnalyticsPage from "./pages/AnalyticsPage";
 import ShopPage from "./pages/ShopPage";
 import PaymentResultPage from "./pages/PaymentResultPage";
+import AdminPaymentsPage from "./pages/AdminPaymentsPage";
 
 // Protected Route Component
 const ProtectedRoute = ({ children, adminOnly = false }) => {
@@ -207,6 +208,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute adminOnly>
             <AdminCommandPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/payments"
+        element={
+          <ProtectedRoute adminOnly>
+            <AdminPaymentsPage />
           </ProtectedRoute>
         }
       />
