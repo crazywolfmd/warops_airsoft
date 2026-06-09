@@ -124,6 +124,21 @@ Dual notification system implemented:
 4. Wounded player enters code → Med Kit consumed → Player revived
 ```
 
+## Perk Usage Analytics (June 2026)
+- **Global Analytics** in `/analytics` page:
+  - Total revenue, perks purchased, medic heals, pack revenue
+  - Per-perk breakdown: count and revenue
+  - Per-pack breakdown: count and revenue
+- **Per-Game Analytics** in Admin Command Center:
+  - Analytics tab shows game-specific stats
+  - Revenue, player count, medic heals, transaction count
+  - Perks used in-game and perks purchased for this game
+
+## Admin Features
+- **Delete Games** - Delete any game regardless of status
+  - Confirmation modal showing all data to be deleted
+  - Removes: game, events, missions, support requests, heal codes
+
 ## Admin Credentials
 - **Email**: superadmin@warops.com
 - **Password**: admin123
