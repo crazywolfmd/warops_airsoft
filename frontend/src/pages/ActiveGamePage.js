@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useNotifications } from '../context/NotificationContext';
-import { gameAPI, perkAPI, supportAPI, locationAPI, paymentAPI } from '../lib/api';
+import { gameAPI, perkAPI, supportAPI, locationAPI, paymentAPI, medicAPI } from '../lib/api';
 import { formatCountdown, getFactionColor } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Popup, Circle, Polygon, useMap } from 'react-leaflet';
 import L from 'leaflet';
@@ -28,7 +28,10 @@ import {
   Bell,
   BellSlash,
   CreditCard,
-  PaypalLogo
+  PaypalLogo,
+  Bandaids,
+  NumberCircleSix,
+  Check
 } from '@phosphor-icons/react';
 import 'leaflet/dist/leaflet.css';
 
@@ -115,6 +118,8 @@ export default function ActiveGamePage() {
   const [showPerks, setShowPerks] = useState(false);
   const [showSupport, setShowSupport] = useState(false);
   const [showShop, setShowShop] = useState(false);
+  const [showMedicHeal, setShowMedicHeal] = useState(false);
+  const [showHealCodeEntry, setShowHealCodeEntry] = useState(false);
   const [myPosition, setMyPosition] = useState(null);
   const [notifications, setNotifications] = useState([]);
   const [mapLayer, setMapLayer] = useState('dark');
@@ -122,6 +127,10 @@ export default function ActiveGamePage() {
   const [catalog, setCatalog] = useState(null);
   const [inventory, setInventory] = useState(null);
   const [purchasing, setPurchasing] = useState(null);
+  const [healCode, setHealCode] = useState(null);
+  const [healCodeInput, setHealCodeInput] = useState('');
+  const [healCodeExpiry, setHealCodeExpiry] = useState(null);
+  const [healError, setHealError] = useState('');
   
   const pollInterval = useRef(null);
   const locationWatcher = useRef(null);
@@ -303,6 +312,40 @@ export default function ActiveGamePage() {
     } catch (err) {
       alert(err.response?.data?.detail || 'Purchase failed');
       setPurchasing(null);
+    }
+  };
+
+  // Medic: Generate heal code
+  const handleGenerateHealCode = async () => {
+    try {
+      const res = await medicAPI.generateCode(gameId);
+      setHealCode(res.data.code);
+      setHealCodeExpiry(new Date(res.data.expires_at));
+      setShowMedicHeal(true);
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to generate code');
+    }
+  };
+
+  // Wounded player: Use heal code
+  const handleUseHealCode = async () => {
+    if (healCodeInput.length !== 6) {
+      setHealError('Code must be 6 digits');
+      return;
+    }
+    
+    try {
+      const res = await medicAPI.useCode(gameId, healCodeInput);
+      notify('mission_new', res.data.message);
+      setShowHealCodeEntry(false);
+      setHealCodeInput('');
+      setHealError('');
+      fetchGameState();
+      // Refresh inventory
+      const inventoryRes = await paymentAPI.getInventory();
+      setInventory(inventoryRes.data);
+    } catch (err) {
+      setHealError(err.response?.data?.detail || 'Invalid code');
     }
   };
 
@@ -518,26 +561,92 @@ export default function ActiveGamePage() {
 
       {/* Respawn Overlay */}
       {isDown && (
-        <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center">
-          <div className="text-center">
+        <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
+          <div className="text-center max-w-sm w-full">
             <Skull size={64} className="mx-auto mb-4 text-enemy" />
             <h2 className="font-heading text-2xl text-enemy mb-2">YOU&apos;RE DOWN</h2>
-            {respawnCountdown !== null && respawnCountdown > 0 ? (
-              <>
-                <p className="text-text-secondary mb-4">Respawn in</p>
-                <div className="text-6xl font-heading text-primary mb-4">
-                  {formatCountdown(respawnCountdown)}
+            
+            {showHealCodeEntry ? (
+              <div className="tactical-panel p-6 bg-panels mt-4">
+                <h3 className="font-heading text-lg text-primary mb-4">ENTER MEDIC CODE</h3>
+                <p className="text-sm text-text-secondary mb-4">
+                  Ask a medic for a heal code to use your Med Kit
+                </p>
+                
+                <input
+                  type="text"
+                  value={healCodeInput}
+                  onChange={(e) => {
+                    setHealCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setHealError('');
+                  }}
+                  placeholder="000000"
+                  className="w-full bg-background border border-white/20 p-4 text-center font-mono text-3xl tracking-[0.5em] focus:border-primary outline-none"
+                  maxLength={6}
+                  data-testid="heal-code-input"
+                />
+                
+                {healError && (
+                  <p className="text-enemy text-sm mt-2">{healError}</p>
+                )}
+                
+                <p className="text-xs text-text-secondary mt-2">
+                  Med Kits in inventory: {inventory?.inventory?.med_kit || 0}
+                </p>
+                
+                <div className="flex gap-2 mt-4">
+                  <button
+                    onClick={() => {
+                      setShowHealCodeEntry(false);
+                      setHealCodeInput('');
+                      setHealError('');
+                    }}
+                    className="flex-1 py-3 border border-white/20 text-text-secondary hover:bg-white/5"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleUseHealCode}
+                    disabled={healCodeInput.length !== 6 || !inventory?.inventory?.med_kit}
+                    className="flex-1 glow-btn py-3 disabled:opacity-50"
+                    data-testid="submit-heal-code-btn"
+                  >
+                    HEAL
+                  </button>
                 </div>
-              </>
+              </div>
             ) : (
-              <button
-                onClick={handleRespawn}
-                className="glow-btn px-8 py-4 text-lg flex items-center gap-2 mx-auto"
-                data-testid="respawn-btn"
-              >
-                <Heart size={24} />
-                RESPAWN
-              </button>
+              <>
+                {respawnCountdown !== null && respawnCountdown > 0 ? (
+                  <>
+                    <p className="text-text-secondary mb-4">Respawn in</p>
+                    <div className="text-6xl font-heading text-primary mb-4">
+                      {formatCountdown(respawnCountdown)}
+                    </div>
+                  </>
+                ) : (
+                  <button
+                    onClick={handleRespawn}
+                    className="glow-btn px-8 py-4 text-lg flex items-center gap-2 mx-auto"
+                    data-testid="respawn-btn"
+                  >
+                    <Heart size={24} />
+                    RESPAWN
+                  </button>
+                )}
+                
+                {/* Option to use Med Kit with Medic code */}
+                {inventory?.inventory?.med_kit > 0 && (
+                  <button
+                    onClick={() => setShowHealCodeEntry(true)}
+                    className="mt-4 px-6 py-3 border border-ally text-ally hover:bg-ally/10 flex items-center gap-2 mx-auto transition-colors"
+                    data-testid="use-medkit-btn"
+                  >
+                    <Bandaids size={20} />
+                    Use Med Kit ({inventory.inventory.med_kit} available)
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -671,18 +780,35 @@ export default function ActiveGamePage() {
       {/* HUD Overlay - Bottom (Controls) */}
       <div className="hud-overlay bottom-0 left-0 right-0 px-2 sm:px-4 pb-4 safe-bottom">
         <div className="flex items-end justify-between gap-2 sm:gap-4">
-          {/* Support buttons */}
-          <div className="flex flex-col gap-2 flex-shrink-0">
-            <button
-              onClick={() => setShowSupport(true)}
-              disabled={isDown}
-              className="glow-btn glow-btn-danger w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center disabled:opacity-50"
-              data-testid="call-support-btn"
-            >
-              <Phone size={20} className="sm:hidden" />
-              <Phone size={24} className="hidden sm:block" />
-            </button>
-            <span className="text-xs text-center text-text-secondary">SUPPORT</span>
+          {/* Support / Medic Heal buttons */}
+          <div className="flex gap-2">
+            <div className="flex flex-col gap-2 flex-shrink-0">
+              <button
+                onClick={() => setShowSupport(true)}
+                disabled={isDown}
+                className="glow-btn glow-btn-danger w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center disabled:opacity-50"
+                data-testid="call-support-btn"
+              >
+                <Phone size={20} className="sm:hidden" />
+                <Phone size={24} className="hidden sm:block" />
+              </button>
+              <span className="text-xs text-center text-text-secondary">SUPPORT</span>
+            </div>
+
+            {/* Medic HEAL button - only for medics who are alive */}
+            {gameState?.is_medic && !isDown && (
+              <div className="flex flex-col gap-2 flex-shrink-0">
+                <button
+                  onClick={handleGenerateHealCode}
+                  className="glow-btn glow-btn-ally w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center"
+                  data-testid="medic-heal-btn"
+                >
+                  <Bandaids size={20} className="sm:hidden" />
+                  <Bandaids size={24} className="hidden sm:block" />
+                </button>
+                <span className="text-xs text-center text-ally">HEAL</span>
+              </div>
+            )}
           </div>
 
           {/* Center info + Elimination button */}
@@ -1002,6 +1128,52 @@ export default function ActiveGamePage() {
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Medic Heal Code Modal */}
+      {showMedicHeal && healCode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70" data-testid="medic-code-modal">
+          <div className="tactical-panel p-6 w-full max-w-sm bg-panels text-center">
+            <Bandaids size={48} className="mx-auto mb-4 text-ally" />
+            <h3 className="font-heading text-xl text-ally mb-2">HEAL CODE</h3>
+            <p className="text-sm text-text-secondary mb-4">
+              Give this code to the wounded player
+            </p>
+            
+            <div className="bg-background border-2 border-ally p-6 mb-4">
+              <p className="font-mono text-5xl text-ally tracking-[0.3em]" data-testid="heal-code-display">
+                {healCode}
+              </p>
+            </div>
+            
+            <p className="text-xs text-text-secondary mb-4">
+              Code expires in 5 minutes
+              {healCodeExpiry && (
+                <span className="block text-neutral mt-1">
+                  Expires at {healCodeExpiry.toLocaleTimeString()}
+                </span>
+              )}
+            </p>
+            
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  setShowMedicHeal(false);
+                  setHealCode(null);
+                }}
+                className="flex-1 py-3 border border-white/20 text-text-secondary hover:bg-white/5"
+              >
+                Close
+              </button>
+              <button
+                onClick={handleGenerateHealCode}
+                className="flex-1 glow-btn glow-btn-ally py-3"
+              >
+                New Code
+              </button>
             </div>
           </div>
         </div>

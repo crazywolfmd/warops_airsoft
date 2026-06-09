@@ -381,6 +381,10 @@ async def get_team_members(team_id: str):
 @api_router.post("/games", response_model=GameResponse)
 async def create_game(game: GameCreate, user: dict = Depends(require_admin)):
     game_id = str(uuid.uuid4())
+    
+    # Default purchasable perks based on global settings
+    purchasable_perks = {k: v.get("purchasable_in_game", False) for k, v in PERKS.items()}
+    
     game_doc = {
         "id": game_id,
         "name": game.name,
@@ -399,8 +403,9 @@ async def create_game(game: GameCreate, user: dict = Depends(require_admin)):
         "zones": [],
         "teams": {f: [] for f in game.factions},
         "scores": {f: 0 for f in game.factions},
-        "players": {},  # user_id -> {faction, team_id, status, lat, lng}
+        "players": {},  # user_id -> {faction, team_id, status, lat, lng, is_medic}
         "perks_config": get_default_perks(),
+        "purchasable_perks": purchasable_perks,  # Per-game purchasable settings
         "created_at": datetime.now(timezone.utc).isoformat(),
         "created_by": user["id"]
     }
@@ -522,6 +527,232 @@ async def respawn_player(game_id: str, user: dict = Depends(get_current_user)):
     )
     
     return {"message": "Respawned successfully"}
+
+# ============== MEDIC SYSTEM ROUTES ==============
+
+class MedicAssignment(BaseModel):
+    player_id: str
+    is_medic: bool
+
+class HealCodeUse(BaseModel):
+    code: str
+
+class PurchasablePerksUpdate(BaseModel):
+    purchasable_perks: dict  # {"med_kit": true, "artillery": false, ...}
+
+@api_router.put("/games/{game_id}/purchasable-perks")
+async def update_purchasable_perks(game_id: str, update: PurchasablePerksUpdate, user: dict = Depends(require_admin)):
+    """Update which perks can be purchased during this game"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    # Validate perk types
+    valid_perks = set(PERKS.keys())
+    for perk_type in update.purchasable_perks.keys():
+        if perk_type not in valid_perks:
+            raise HTTPException(status_code=400, detail=f"Invalid perk type: {perk_type}")
+    
+    await db.games.update_one(
+        {"id": game_id},
+        {"$set": {"purchasable_perks": update.purchasable_perks}}
+    )
+    
+    return {"message": "Purchasable perks updated", "purchasable_perks": update.purchasable_perks}
+
+@api_router.get("/games/{game_id}/players")
+async def get_game_players(game_id: str, user: dict = Depends(require_admin)):
+    """Get all players in a game with their details"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    players = game.get("players", {})
+    player_list = []
+    
+    for player_id, player_data in players.items():
+        # Get user details
+        user_doc = await db.users.find_one({"id": player_id}, {"_id": 0, "password": 0})
+        if user_doc:
+            player_list.append({
+                "id": player_id,
+                "callsign": user_doc.get("callsign", "Unknown"),
+                "email": user_doc.get("email"),
+                "faction": player_data.get("faction"),
+                "team_id": player_data.get("team_id"),
+                "status": player_data.get("status", "alive"),
+                "is_medic": player_data.get("is_medic", False),
+                "deaths": player_data.get("deaths", 0),
+                "eliminations": player_data.get("eliminations", 0)
+            })
+    
+    return player_list
+
+@api_router.post("/games/{game_id}/medic/assign")
+async def assign_medic(game_id: str, assignment: MedicAssignment, user: dict = Depends(require_admin)):
+    """Assign or remove medic role from a player"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    player = game.get("players", {}).get(assignment.player_id)
+    if not player:
+        raise HTTPException(status_code=400, detail="Player not in this game")
+    
+    await db.games.update_one(
+        {"id": game_id},
+        {"$set": {f"players.{assignment.player_id}.is_medic": assignment.is_medic}}
+    )
+    
+    return {"message": f"Medic status {'assigned' if assignment.is_medic else 'removed'}"}
+
+@api_router.post("/games/{game_id}/medic/generate-code")
+async def generate_heal_code(game_id: str, user: dict = Depends(get_current_user)):
+    """Medic generates a heal code for a wounded player"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    if not player.get("is_medic"):
+        raise HTTPException(status_code=403, detail="Only medics can generate heal codes")
+    
+    if player.get("status") == "down":
+        raise HTTPException(status_code=400, detail="Cannot generate code while down")
+    
+    # Generate unique 6-digit code
+    import random
+    code = ''.join([str(random.randint(0, 9)) for _ in range(6)])
+    
+    # Store the code with 5 minute expiry
+    heal_code = {
+        "id": str(uuid.uuid4()),
+        "code": code,
+        "game_id": game_id,
+        "medic_id": user["id"],
+        "medic_callsign": user.get("callsign", "Unknown"),
+        "used": False,
+        "used_by": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    }
+    await db.heal_codes.insert_one(heal_code)
+    
+    return {
+        "code": code,
+        "expires_in_seconds": 300,
+        "expires_at": heal_code["expires_at"]
+    }
+
+@api_router.post("/games/{game_id}/medic/use-code")
+async def use_heal_code(game_id: str, heal: HealCodeUse, user: dict = Depends(get_current_user)):
+    """Wounded player uses a heal code to activate their Med Kit"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    if game["status"] != "active":
+        raise HTTPException(status_code=400, detail="Game not active")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player:
+        raise HTTPException(status_code=400, detail="Not in this game")
+    
+    if player.get("status") != "down":
+        raise HTTPException(status_code=400, detail="You are not wounded")
+    
+    # Find the heal code
+    heal_code = await db.heal_codes.find_one({
+        "code": heal.code,
+        "game_id": game_id,
+        "used": False
+    })
+    
+    if not heal_code:
+        raise HTTPException(status_code=400, detail="Invalid or already used code")
+    
+    # Check if code is expired
+    expires_at = datetime.fromisoformat(heal_code["expires_at"])
+    if datetime.now(timezone.utc) > expires_at:
+        raise HTTPException(status_code=400, detail="Code has expired")
+    
+    # Check if medic is trying to heal themselves
+    if heal_code["medic_id"] == user["id"]:
+        raise HTTPException(status_code=400, detail="Medics cannot heal themselves")
+    
+    # Check if player has Med Kit in inventory
+    user_doc = await db.users.find_one({"id": user["id"]})
+    med_kit_count = user_doc.get("inventory", {}).get("med_kit", 0)
+    
+    if med_kit_count <= 0:
+        raise HTTPException(status_code=400, detail="No Med Kit in inventory")
+    
+    # Use the code and heal the player
+    await db.heal_codes.update_one(
+        {"id": heal_code["id"]},
+        {"$set": {
+            "used": True,
+            "used_by": user["id"],
+            "used_at": datetime.now(timezone.utc).isoformat()
+        }}
+    )
+    
+    # Consume one Med Kit from inventory
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$inc": {"inventory.med_kit": -1}}
+    )
+    
+    # Revive the player
+    await db.games.update_one(
+        {"id": game_id},
+        {"$set": {
+            f"players.{user['id']}.status": "alive",
+            f"players.{user['id']}.respawn_at": None
+        }}
+    )
+    
+    # Log the heal event
+    event = {
+        "id": str(uuid.uuid4()),
+        "game_id": game_id,
+        "type": "medic_heal",
+        "medic_id": heal_code["medic_id"],
+        "patient_id": user["id"],
+        "code": heal.code,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    }
+    await db.game_events.insert_one(event)
+    
+    return {
+        "message": "Healed successfully!",
+        "healed_by": heal_code["medic_callsign"]
+    }
+
+@api_router.get("/games/{game_id}/medic/active-codes")
+async def get_active_heal_codes(game_id: str, user: dict = Depends(get_current_user)):
+    """Get medic's active (unused, non-expired) codes"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    player = game.get("players", {}).get(user["id"])
+    if not player or not player.get("is_medic"):
+        raise HTTPException(status_code=403, detail="Not a medic")
+    
+    now = datetime.now(timezone.utc).isoformat()
+    codes = await db.heal_codes.find({
+        "game_id": game_id,
+        "medic_id": user["id"],
+        "used": False,
+        "expires_at": {"$gt": now}
+    }, {"_id": 0}).to_list(10)
+    
+    return codes
 
 @api_router.post("/games/{game_id}/start")
 async def start_game(game_id: str, user: dict = Depends(require_admin)):
@@ -1010,7 +1241,9 @@ async def get_game_state(game_id: str, user: dict = Depends(get_current_user)):
         "my_respawn_seconds": my_respawn_seconds,
         "respawn_time_seconds": game.get("respawn_time_seconds", 30),
         "sector_info": sector_info,
-        "game_type": game.get("game_type")
+        "game_type": game.get("game_type"),
+        "is_medic": player.get("is_medic", False) if player else False,
+        "purchasable_perks": game.get("purchasable_perks", {})
     }
 
 @api_router.get("/games/{game_id}/admin-state")
@@ -1212,10 +1445,10 @@ async def health():
 
 # Perk and Pack Definitions
 PERKS = {
-    "med_kit": {"name": "Med Kit", "description": "Instant health restoration", "price": 1.00, "purchasable_in_game": True},
-    "artillery": {"name": "Artillery Strike", "description": "Call in fire support on marked area", "price": 3.00, "purchasable_in_game": True},
-    "emp": {"name": "EMP Strike", "description": "Disable enemy electronics - they see naked map only", "price": 2.00, "purchasable_in_game": False},
-    "spy": {"name": "Spy", "description": "Reveal enemy positions for 10 seconds (once per game)", "price": 5.00, "purchasable_in_game": False}
+    "med_kit": {"name": "Med Kit", "description": "Instant health restoration (requires Medic code)", "price": 1.00, "purchasable_in_game": True, "requires_medic": True},
+    "artillery": {"name": "Artillery Strike", "description": "Call in fire support on marked area", "price": 3.00, "purchasable_in_game": True, "requires_medic": False},
+    "emp": {"name": "EMP Strike", "description": "Disable enemy electronics - they see naked map only", "price": 2.00, "purchasable_in_game": False, "requires_medic": False},
+    "spy": {"name": "Spy", "description": "Reveal enemy positions for 10 seconds (once per game)", "price": 5.00, "purchasable_in_game": False, "requires_medic": False}
 }
 
 PACKS = {

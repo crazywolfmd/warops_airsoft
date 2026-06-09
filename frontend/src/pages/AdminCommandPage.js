@@ -25,7 +25,10 @@ import {
   Trash,
   PencilSimple,
   Stack,
-  MapTrifold
+  MapTrifold,
+  Bandaids,
+  ShoppingCart,
+  Gear
 } from '@phosphor-icons/react';
 import 'leaflet/dist/leaflet.css';
 
@@ -93,6 +96,18 @@ export default function AdminCommandPage() {
     multiplier: 1.0
   });
 
+  // Player management
+  const [players, setPlayers] = useState([]);
+  const [loadingPlayers, setLoadingPlayers] = useState(false);
+  
+  // Purchasable perks settings
+  const [purchasablePerks, setPurchasablePerks] = useState({
+    med_kit: true,
+    artillery: true,
+    emp: false,
+    spy: false
+  });
+
   const scoringInterval = useRef(null);
 
   useEffect(() => {
@@ -113,6 +128,11 @@ export default function AdminCommandPage() {
       const res = await gameAPI.getAdminState(gameId);
       setGameState(res.data);
       
+      // Update purchasable perks from game state
+      if (res.data.purchasable_perks) {
+        setPurchasablePerks(res.data.purchasable_perks);
+      }
+      
       // Start sector scoring interval for active sector_control games
       if (res.data.status === 'active' && res.data.game_type === 'sector_control' && !scoringInterval.current) {
         scoringInterval.current = setInterval(async () => {
@@ -127,6 +147,39 @@ export default function AdminCommandPage() {
       console.error('Failed to fetch game state:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Fetch players list
+  const fetchPlayers = async () => {
+    setLoadingPlayers(true);
+    try {
+      const res = await gameAPI.getPlayers(gameId);
+      setPlayers(res.data);
+    } catch (err) {
+      console.error('Failed to fetch players:', err);
+    } finally {
+      setLoadingPlayers(false);
+    }
+  };
+
+  // Toggle medic status
+  const handleToggleMedic = async (playerId, currentStatus) => {
+    try {
+      await gameAPI.assignMedic(gameId, { player_id: playerId, is_medic: !currentStatus });
+      fetchPlayers();
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to update medic status');
+    }
+  };
+
+  // Update purchasable perks
+  const handleUpdatePurchasablePerks = async () => {
+    try {
+      await gameAPI.updatePurchasablePerks(gameId, { purchasable_perks: purchasablePerks });
+      alert('Perk settings saved!');
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to update settings');
     }
   };
 
@@ -530,12 +583,12 @@ export default function AdminCommandPage() {
         {/* Sidebar */}
         <div className="w-96 bg-panels border-l border-white/10 flex flex-col">
           {/* Tabs */}
-          <div className="flex border-b border-white/10">
-            {['overview', 'missions', 'zones', 'support'].map((tab) => (
+          <div className="flex border-b border-white/10 overflow-x-auto">
+            {['overview', 'players', 'missions', 'zones', 'settings', 'support'].map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
-                className={`flex-1 py-3 text-xs uppercase font-heading transition-colors ${
+                className={`flex-1 py-3 text-xs uppercase font-heading transition-colors whitespace-nowrap px-2 ${
                   activeTab === tab ? 'text-primary border-b-2 border-primary' : 'text-text-secondary'
                 }`}
               >
@@ -615,6 +668,80 @@ export default function AdminCommandPage() {
                     })}
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* Players Tab */}
+            {activeTab === 'players' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-heading text-sm flex items-center gap-2">
+                    <Users size={16} className="text-ally" />
+                    PLAYER MANAGEMENT
+                  </h3>
+                  <button 
+                    onClick={fetchPlayers}
+                    className="text-xs text-primary hover:underline"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                
+                {loadingPlayers ? (
+                  <p className="text-text-secondary text-sm">Loading players...</p>
+                ) : players.length === 0 ? (
+                  <div className="text-center py-8">
+                    <Users size={32} className="mx-auto text-text-disabled mb-2" />
+                    <p className="text-text-secondary text-sm">No players loaded</p>
+                    <button 
+                      onClick={fetchPlayers}
+                      className="mt-2 text-xs text-primary hover:underline"
+                    >
+                      Load Players
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {players.map((player) => {
+                      const colors = getFactionColor(player.faction);
+                      return (
+                        <div 
+                          key={player.id} 
+                          className={`p-3 bg-background border ${player.is_medic ? 'border-ally' : 'border-white/10'}`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <p className="font-heading text-sm flex items-center gap-2">
+                                {player.callsign}
+                                {player.is_medic && (
+                                  <span className="px-1.5 py-0.5 bg-ally/20 text-ally text-xs">MEDIC</span>
+                                )}
+                              </p>
+                              <p className={`text-xs ${colors.text}`}>{player.faction}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className={`text-xs ${player.status === 'alive' ? 'text-primary' : 'text-enemy'}`}>
+                                {player.status?.toUpperCase()}
+                              </span>
+                              <button
+                                onClick={() => handleToggleMedic(player.id, player.is_medic)}
+                                className={`p-2 border transition-colors ${
+                                  player.is_medic 
+                                    ? 'border-ally bg-ally/20 text-ally hover:bg-ally/30' 
+                                    : 'border-white/20 text-text-secondary hover:border-ally hover:text-ally'
+                                }`}
+                                title={player.is_medic ? 'Remove Medic Role' : 'Assign as Medic'}
+                                data-testid={`toggle-medic-${player.id}`}
+                              >
+                                <Bandaids size={16} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -906,6 +1033,52 @@ export default function AdminCommandPage() {
                     })}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Settings Tab */}
+            {activeTab === 'settings' && (
+              <div className="space-y-4">
+                <h3 className="font-heading text-sm flex items-center gap-2">
+                  <Gear size={16} className="text-primary" />
+                  IN-GAME PURCHASABLE PERKS
+                </h3>
+                <p className="text-xs text-text-secondary">
+                  Toggle which perks players can purchase during this game
+                </p>
+                
+                <div className="space-y-2">
+                  {Object.entries({
+                    med_kit: { name: 'Med Kit', desc: 'Requires Medic code' },
+                    artillery: { name: 'Artillery Strike', desc: 'Area fire support' },
+                    emp: { name: 'EMP Strike', desc: 'Disable electronics' },
+                    spy: { name: 'Spy', desc: 'Reveal enemies' }
+                  }).map(([key, perk]) => (
+                    <div 
+                      key={key}
+                      className={`p-3 bg-background border ${purchasablePerks[key] ? 'border-primary' : 'border-white/10'} cursor-pointer transition-colors`}
+                      onClick={() => setPurchasablePerks(prev => ({ ...prev, [key]: !prev[key] }))}
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="font-heading text-sm">{perk.name}</p>
+                          <p className="text-xs text-text-secondary">{perk.desc}</p>
+                        </div>
+                        <div className={`w-10 h-6 rounded-full p-1 transition-colors ${purchasablePerks[key] ? 'bg-primary' : 'bg-white/20'}`}>
+                          <div className={`w-4 h-4 rounded-full bg-white transition-transform ${purchasablePerks[key] ? 'translate-x-4' : ''}`} />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                
+                <button 
+                  onClick={handleUpdatePurchasablePerks}
+                  className="glow-btn w-full py-3 text-xs"
+                  data-testid="save-perk-settings-btn"
+                >
+                  SAVE PERK SETTINGS
+                </button>
               </div>
             )}
           </div>

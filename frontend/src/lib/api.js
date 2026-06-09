@@ -68,6 +68,17 @@ export const gameAPI = {
   eliminate: (id) => api.post(`/games/${id}/player/eliminate`),
   respawn: (id) => api.post(`/games/${id}/player/respawn`),
   calculateSectorScores: (id) => api.post(`/games/${id}/calculate-sector-scores`),
+  // Admin player management
+  getPlayers: (id) => api.get(`/games/${id}/players`),
+  assignMedic: (id, data) => api.post(`/games/${id}/medic/assign`, data),
+  updatePurchasablePerks: (id, data) => api.put(`/games/${id}/purchasable-perks`, data),
+};
+
+// Medic APIs
+export const medicAPI = {
+  generateCode: (gameId) => api.post(`/games/${gameId}/medic/generate-code`),
+  useCode: (gameId, code) => api.post(`/games/${gameId}/medic/use-code`, { code }),
+  getActiveCodes: (gameId) => api.get(`/games/${gameId}/medic/active-codes`),
 };
 
 // POI & Zone APIs

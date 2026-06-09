@@ -49,8 +49,10 @@ export default function DashboardPage() {
     navigate('/login');
   };
 
+  // Filter games - only show active and scheduled on dashboard
   const activeGames = games.filter(g => g.status === 'active');
   const scheduledGames = games.filter(g => g.status === 'scheduled');
+  const displayGames = [...activeGames, ...scheduledGames];
 
   return (
     <div className="min-h-screen bg-background">
@@ -181,10 +183,10 @@ export default function DashboardPage() {
               <div className="tactical-panel p-8 text-center text-text-secondary">
                 <p>Loading operations...</p>
               </div>
-            ) : games.length === 0 ? (
+            ) : displayGames.length === 0 ? (
               <div className="tactical-panel p-8 text-center">
                 <GameController size={48} className="mx-auto mb-4 text-text-disabled" />
-                <p className="text-text-secondary">No operations scheduled</p>
+                <p className="text-text-secondary">No active or upcoming operations</p>
                 {isAdmin && (
                   <Link to="/admin/games/new" className="glow-btn mt-4 inline-block px-4 py-2 text-xs">
                     Create First Game
@@ -193,7 +195,7 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="space-y-3">
-                {games.slice(0, 6).map((game) => (
+                {displayGames.slice(0, 6).map((game) => (
                   <Link 
                     key={game.id} 
                     to={game.status === 'active' ? `/game/${game.id}` : `/games/${game.id}`}
@@ -250,6 +252,15 @@ export default function DashboardPage() {
                     </div>
                   </Link>
                 ))}
+                
+                {/* Browse All Games Link */}
+                <Link 
+                  to="/games"
+                  className="block text-center py-3 text-sm text-text-secondary hover:text-primary transition-colors border-t border-white/10 mt-2"
+                  data-testid="browse-all-games-link"
+                >
+                  Browse All Games (including ended)
+                </Link>
               </div>
             )}
           </div>
