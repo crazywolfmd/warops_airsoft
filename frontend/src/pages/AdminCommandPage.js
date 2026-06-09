@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { gameAPI, missionAPI, supportAPI, mapAPI } from '../lib/api';
+import { gameAPI, missionAPI, supportAPI, mapAPI, analyticsAPI } from '../lib/api';
 import { formatCountdown, getFactionColor } from '../lib/utils';
 import { MapContainer, TileLayer, Marker, Circle, Polygon, useMapEvents, Popup, Polyline } from 'react-leaflet';
 import L from 'leaflet';
@@ -28,7 +28,10 @@ import {
   MapTrifold,
   Bandaids,
   ShoppingCart,
-  Gear
+  Gear,
+  ChartLine,
+  CurrencyDollar,
+  Lightning
 } from '@phosphor-icons/react';
 import 'leaflet/dist/leaflet.css';
 
@@ -108,6 +111,14 @@ export default function AdminCommandPage() {
     spy: false
   });
 
+  // Game analytics
+  const [gameAnalytics, setGameAnalytics] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  
+  // Delete confirmation
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
   const scoringInterval = useRef(null);
 
   useEffect(() => {
@@ -180,6 +191,32 @@ export default function AdminCommandPage() {
       alert('Perk settings saved!');
     } catch (err) {
       alert(err.response?.data?.detail || 'Failed to update settings');
+    }
+  };
+
+  // Fetch game analytics
+  const fetchGameAnalytics = async () => {
+    setLoadingAnalytics(true);
+    try {
+      const res = await analyticsAPI.getGameAnalytics(gameId);
+      setGameAnalytics(res.data);
+    } catch (err) {
+      console.error('Failed to fetch game analytics:', err);
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  };
+
+  // Delete game
+  const handleDeleteGame = async () => {
+    setDeleting(true);
+    try {
+      await gameAPI.delete(gameId);
+      navigate('/admin');
+    } catch (err) {
+      alert(err.response?.data?.detail || 'Failed to delete game');
+      setDeleting(false);
+      setShowDeleteConfirm(false);
     }
   };
 
@@ -584,10 +621,14 @@ export default function AdminCommandPage() {
         <div className="w-96 bg-panels border-l border-white/10 flex flex-col">
           {/* Tabs */}
           <div className="flex border-b border-white/10 overflow-x-auto">
-            {['overview', 'players', 'missions', 'zones', 'settings', 'support'].map((tab) => (
+            {['overview', 'players', 'missions', 'zones', 'analytics', 'settings', 'support'].map((tab) => (
               <button
                 key={tab}
-                onClick={() => setActiveTab(tab)}
+                onClick={() => {
+                  setActiveTab(tab);
+                  if (tab === 'analytics' && !gameAnalytics) fetchGameAnalytics();
+                  if (tab === 'players' && players.length === 0) fetchPlayers();
+                }}
                 className={`flex-1 py-3 text-xs uppercase font-heading transition-colors whitespace-nowrap px-2 ${
                   activeTab === tab ? 'text-primary border-b-2 border-primary' : 'text-text-secondary'
                 }`}
@@ -1036,6 +1077,101 @@ export default function AdminCommandPage() {
               </div>
             )}
 
+            {/* Analytics Tab */}
+            {activeTab === 'analytics' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-heading text-sm flex items-center gap-2">
+                    <ChartLine size={16} className="text-primary" />
+                    GAME ANALYTICS
+                  </h3>
+                  <button 
+                    onClick={fetchGameAnalytics}
+                    className="text-xs text-primary hover:underline"
+                  >
+                    Refresh
+                  </button>
+                </div>
+
+                {loadingAnalytics ? (
+                  <p className="text-text-secondary text-sm">Loading analytics...</p>
+                ) : !gameAnalytics ? (
+                  <div className="text-center py-8">
+                    <ChartLine size={32} className="mx-auto text-text-disabled mb-2" />
+                    <button 
+                      onClick={fetchGameAnalytics}
+                      className="text-xs text-primary hover:underline"
+                    >
+                      Load Analytics
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Revenue Summary */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="p-3 bg-background border border-primary/30">
+                        <CurrencyDollar size={18} className="text-primary mb-1" />
+                        <p className="text-xl font-heading text-primary">${(gameAnalytics.total_revenue || 0).toFixed(2)}</p>
+                        <p className="text-xs text-text-secondary">Total Revenue</p>
+                      </div>
+                      <div className="p-3 bg-background border border-ally/30">
+                        <Users size={18} className="text-ally mb-1" />
+                        <p className="text-xl font-heading text-ally">{gameAnalytics.player_count || 0}</p>
+                        <p className="text-xs text-text-secondary">Players</p>
+                      </div>
+                      <div className="p-3 bg-background border border-neutral/30">
+                        <Bandaids size={18} className="text-neutral mb-1" />
+                        <p className="text-xl font-heading text-neutral">{gameAnalytics.medic_heals || 0}</p>
+                        <p className="text-xs text-text-secondary">Medic Heals</p>
+                      </div>
+                      <div className="p-3 bg-background border border-white/20">
+                        <ShoppingCart size={18} className="text-text-secondary mb-1" />
+                        <p className="text-xl font-heading">{gameAnalytics.transaction_count || 0}</p>
+                        <p className="text-xs text-text-secondary">Transactions</p>
+                      </div>
+                    </div>
+
+                    {/* Perk Usage */}
+                    <div>
+                      <h4 className="text-xs text-text-secondary mb-2 uppercase">Perks Used In-Game</h4>
+                      <div className="space-y-1">
+                        {Object.entries(gameAnalytics.perk_usage || {}).length > 0 ? (
+                          Object.entries(gameAnalytics.perk_usage).map(([perk, count]) => (
+                            <div key={perk} className="flex items-center justify-between p-2 bg-background border border-white/10">
+                              <span className="text-sm capitalize">{perk.replace('_', ' ')}</span>
+                              <span className="font-mono text-primary">{count}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <p className="text-xs text-text-secondary">No perks used yet</p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Perk Purchases */}
+                    <div>
+                      <h4 className="text-xs text-text-secondary mb-2 uppercase">Perks Purchased for This Game</h4>
+                      <div className="space-y-1">
+                        {Object.entries(gameAnalytics.perk_purchases || {}).length > 0 ? (
+                          Object.entries(gameAnalytics.perk_purchases).map(([perk, data]) => (
+                            <div key={perk} className="flex items-center justify-between p-2 bg-background border border-white/10">
+                              <span className="text-sm capitalize">{perk.replace('_', ' ')}</span>
+                              <div className="text-right">
+                                <span className="font-mono">{data.count}</span>
+                                <span className="text-xs text-text-secondary ml-2">(${data.revenue?.toFixed(2)})</span>
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <p className="text-xs text-text-secondary">No purchases yet</p>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {/* Settings Tab */}
             {activeTab === 'settings' && (
               <div className="space-y-4">
@@ -1079,11 +1215,65 @@ export default function AdminCommandPage() {
                 >
                   SAVE PERK SETTINGS
                 </button>
+
+                {/* Danger Zone - Delete Game */}
+                <div className="mt-8 pt-4 border-t border-enemy/30">
+                  <h4 className="text-xs text-enemy uppercase mb-2">Danger Zone</h4>
+                  <button 
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="w-full py-3 border border-enemy text-enemy hover:bg-enemy/10 transition-colors flex items-center justify-center gap-2 text-xs font-heading"
+                    data-testid="delete-game-btn"
+                  >
+                    <Trash size={16} />
+                    DELETE GAME
+                  </button>
+                  <p className="text-xs text-text-secondary mt-2">
+                    This will permanently delete the game and all related data.
+                  </p>
+                </div>
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {showDeleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80">
+          <div className="tactical-panel p-6 max-w-md w-full bg-panels border-enemy">
+            <Trash size={48} className="mx-auto mb-4 text-enemy" />
+            <h3 className="font-heading text-xl text-center mb-2">DELETE GAME?</h3>
+            <p className="text-text-secondary text-sm text-center mb-4">
+              Are you sure you want to delete <span className="text-white">{gameState?.name}</span>?
+              This will permanently remove:
+            </p>
+            <ul className="text-xs text-text-secondary mb-6 space-y-1">
+              <li>• All game events and logs</li>
+              <li>• All missions</li>
+              <li>• All support requests</li>
+              <li>• All heal codes</li>
+              <li>• Player data for this game</li>
+            </ul>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setShowDeleteConfirm(false)}
+                disabled={deleting}
+                className="flex-1 py-3 border border-white/20 text-text-secondary hover:bg-white/5 transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleDeleteGame}
+                disabled={deleting}
+                className="flex-1 py-3 bg-enemy/20 border border-enemy text-enemy hover:bg-enemy/30 transition-colors disabled:opacity-50 font-heading"
+                data-testid="confirm-delete-btn"
+              >
+                {deleting ? 'DELETING...' : 'DELETE'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

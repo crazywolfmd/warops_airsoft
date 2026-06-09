@@ -1431,6 +1431,136 @@ async def get_player_analytics(user: dict = Depends(require_admin)):
         "top_players": top_players
     }
 
+@api_router.get("/analytics/perks")
+async def get_perk_analytics(user: dict = Depends(require_admin)):
+    """Get perk usage and revenue analytics"""
+    
+    # Get perk usage from game_events
+    perk_usage_pipeline = [
+        {"$match": {"type": "perk_activation"}},
+        {"$group": {
+            "_id": "$perk_type",
+            "count": {"$sum": 1}
+        }}
+    ]
+    perk_usage = await db.game_events.aggregate(perk_usage_pipeline).to_list(20)
+    perk_usage_dict = {p["_id"]: p["count"] for p in perk_usage if p["_id"]}
+    
+    # Get medic heals
+    total_heals = await db.heal_codes.count_documents({"used": True})
+    
+    # Get payment stats
+    payment_pipeline = [
+        {"$match": {"status": "paid", "type": "perk"}},
+        {"$group": {
+            "_id": "$perk_type",
+            "count": {"$sum": "$quantity"},
+            "revenue": {"$sum": "$amount"}
+        }}
+    ]
+    perk_purchases = await db.payment_transactions.aggregate(payment_pipeline).to_list(20)
+    
+    # Total revenue from perks
+    total_perk_revenue = sum(p.get("revenue", 0) for p in perk_purchases)
+    total_perks_purchased = sum(p.get("count", 0) for p in perk_purchases)
+    
+    # Pack purchases
+    pack_pipeline = [
+        {"$match": {"status": "paid", "type": "pack"}},
+        {"$group": {
+            "_id": "$pack_type",
+            "count": {"$sum": 1},
+            "revenue": {"$sum": "$amount"}
+        }}
+    ]
+    pack_purchases = await db.payment_transactions.aggregate(pack_pipeline).to_list(20)
+    total_pack_revenue = sum(p.get("revenue", 0) for p in pack_purchases)
+    
+    return {
+        "perk_usage": perk_usage_dict,
+        "perk_purchases": {p["_id"]: {"count": p["count"], "revenue": p["revenue"]} for p in perk_purchases if p["_id"]},
+        "pack_purchases": {p["_id"]: {"count": p["count"], "revenue": p["revenue"]} for p in pack_purchases if p["_id"]},
+        "total_perk_revenue": total_perk_revenue,
+        "total_pack_revenue": total_pack_revenue,
+        "total_revenue": total_perk_revenue + total_pack_revenue,
+        "total_perks_purchased": total_perks_purchased,
+        "total_medic_heals": total_heals
+    }
+
+@api_router.get("/analytics/games/{game_id}")
+async def get_game_specific_analytics(game_id: str, user: dict = Depends(require_admin)):
+    """Get analytics for a specific game"""
+    game = await db.games.find_one({"id": game_id}, {"_id": 0})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    # Perk usage in this game
+    perk_events = await db.game_events.find(
+        {"game_id": game_id, "type": "perk_activation"},
+        {"_id": 0}
+    ).to_list(500)
+    
+    perk_usage = {}
+    for event in perk_events:
+        perk_type = event.get("perk_type", "unknown")
+        perk_usage[perk_type] = perk_usage.get(perk_type, 0) + 1
+    
+    # Medic heals in this game
+    medic_heals = await db.heal_codes.count_documents({"game_id": game_id, "used": True})
+    
+    # Payments for this game
+    payments = await db.payment_transactions.find(
+        {"game_id": game_id, "status": "paid"},
+        {"_id": 0}
+    ).to_list(500)
+    
+    total_revenue = sum(p.get("amount", 0) for p in payments)
+    perk_revenue = sum(p.get("amount", 0) for p in payments if p.get("type") == "perk")
+    
+    # Per-perk breakdown
+    perk_purchases = {}
+    for p in payments:
+        if p.get("type") == "perk":
+            perk_type = p.get("perk_type", "unknown")
+            if perk_type not in perk_purchases:
+                perk_purchases[perk_type] = {"count": 0, "revenue": 0}
+            perk_purchases[perk_type]["count"] += p.get("quantity", 1)
+            perk_purchases[perk_type]["revenue"] += p.get("amount", 0)
+    
+    # Player count
+    player_count = len(game.get("players", {}))
+    
+    return {
+        "game_id": game_id,
+        "game_name": game.get("name"),
+        "status": game.get("status"),
+        "player_count": player_count,
+        "perk_usage": perk_usage,
+        "perk_purchases": perk_purchases,
+        "medic_heals": medic_heals,
+        "total_revenue": total_revenue,
+        "perk_revenue": perk_revenue,
+        "transaction_count": len(payments)
+    }
+
+@api_router.delete("/games/{game_id}")
+async def delete_game(game_id: str, user: dict = Depends(require_admin)):
+    """Delete a game and all related data"""
+    game = await db.games.find_one({"id": game_id})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    
+    # Delete related data
+    await db.game_events.delete_many({"game_id": game_id})
+    await db.missions.delete_many({"game_id": game_id})
+    await db.support_requests.delete_many({"game_id": game_id})
+    await db.heal_codes.delete_many({"game_id": game_id})
+    
+    # Delete the game itself
+    await db.games.delete_one({"id": game_id})
+    
+    return {"message": f"Game '{game.get('name')}' and all related data deleted"}
+
 # ============== ROOT & HEALTH ==============
 
 @api_router.get("/")

@@ -72,6 +72,8 @@ export const gameAPI = {
   getPlayers: (id) => api.get(`/games/${id}/players`),
   assignMedic: (id, data) => api.post(`/games/${id}/medic/assign`, data),
   updatePurchasablePerks: (id, data) => api.put(`/games/${id}/purchasable-perks`, data),
+  delete: (id) => api.delete(`/games/${id}`),
+  getAnalytics: (id) => api.get(`/analytics/games/${id}`),
 };
 
 // Medic APIs
@@ -120,6 +122,8 @@ export const locationAPI = {
 export const analyticsAPI = {
   getGames: () => api.get('/analytics/games'),
   getPlayers: () => api.get('/analytics/players'),
+  getPerks: () => api.get('/analytics/perks'),
+  getGameAnalytics: (gameId) => api.get(`/analytics/games/${gameId}`),
 };
 
 // Payment APIs

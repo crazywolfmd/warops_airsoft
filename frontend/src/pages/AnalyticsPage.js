@@ -8,14 +8,22 @@ import {
   Users,
   Trophy,
   GameController,
-  TrendUp
+  TrendUp,
+  FirstAidKit,
+  Target,
+  Lightning,
+  Binoculars,
+  CurrencyDollar,
+  Package,
+  Bandaids
 } from '@phosphor-icons/react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } from 'recharts';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell } from 'recharts';
 
 export default function AnalyticsPage() {
   const { isAdmin } = useAuth();
   const [gameAnalytics, setGameAnalytics] = useState(null);
   const [playerAnalytics, setPlayerAnalytics] = useState(null);
+  const [perkAnalytics, setPerkAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -24,12 +32,14 @@ export default function AnalyticsPage() {
 
   const fetchAnalytics = async () => {
     try {
-      const [gamesRes, playersRes] = await Promise.all([
+      const [gamesRes, playersRes, perksRes] = await Promise.all([
         analyticsAPI.getGames(),
         analyticsAPI.getPlayers(),
+        analyticsAPI.getPerks().catch(() => ({ data: null })),
       ]);
       setGameAnalytics(gamesRes.data);
       setPlayerAnalytics(playersRes.data);
+      setPerkAnalytics(perksRes.data);
     } catch (err) {
       console.error('Failed to fetch analytics:', err);
     } finally {
@@ -187,6 +197,95 @@ export default function AnalyticsPage() {
                 <p className="text-text-secondary">No player data available</p>
               )}
             </div>
+
+            {/* Perk Usage Analytics */}
+            {isAdmin && perkAnalytics && (
+              <div className="tactical-panel p-4 mt-6">
+                <h3 className="font-heading text-sm text-text-secondary mb-4 flex items-center gap-2">
+                  <Lightning size={16} className="text-primary" />
+                  PERK ANALYTICS
+                </h3>
+                
+                {/* Revenue Cards */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+                  <div className="p-3 bg-background border border-primary/30">
+                    <CurrencyDollar size={20} className="text-primary mb-1" />
+                    <p className="text-2xl font-heading text-primary">${(perkAnalytics.total_revenue || 0).toFixed(2)}</p>
+                    <p className="text-xs text-text-secondary">Total Revenue</p>
+                  </div>
+                  <div className="p-3 bg-background border border-ally/30">
+                    <Package size={20} className="text-ally mb-1" />
+                    <p className="text-2xl font-heading text-ally">{perkAnalytics.total_perks_purchased || 0}</p>
+                    <p className="text-xs text-text-secondary">Perks Purchased</p>
+                  </div>
+                  <div className="p-3 bg-background border border-neutral/30">
+                    <Bandaids size={20} className="text-neutral mb-1" />
+                    <p className="text-2xl font-heading text-neutral">{perkAnalytics.total_medic_heals || 0}</p>
+                    <p className="text-xs text-text-secondary">Medic Heals</p>
+                  </div>
+                  <div className="p-3 bg-background border border-white/20">
+                    <CurrencyDollar size={20} className="text-text-secondary mb-1" />
+                    <p className="text-2xl font-heading">${(perkAnalytics.total_pack_revenue || 0).toFixed(2)}</p>
+                    <p className="text-xs text-text-secondary">Pack Revenue</p>
+                  </div>
+                </div>
+
+                {/* Perk Breakdown */}
+                <div className="grid md:grid-cols-2 gap-4">
+                  {/* Perk Purchases */}
+                  <div>
+                    <h4 className="text-xs text-text-secondary mb-2 uppercase">Perk Purchases</h4>
+                    <div className="space-y-2">
+                      {[
+                        { key: 'med_kit', name: 'Med Kit', icon: FirstAidKit, color: 'text-ally' },
+                        { key: 'artillery', name: 'Artillery', icon: Target, color: 'text-enemy' },
+                        { key: 'emp', name: 'EMP', icon: Lightning, color: 'text-neutral' },
+                        { key: 'spy', name: 'Spy', icon: Binoculars, color: 'text-primary' },
+                      ].map(perk => {
+                        const data = perkAnalytics.perk_purchases?.[perk.key] || { count: 0, revenue: 0 };
+                        return (
+                          <div key={perk.key} className="flex items-center justify-between p-2 bg-background border border-white/10">
+                            <div className="flex items-center gap-2">
+                              <perk.icon size={16} className={perk.color} />
+                              <span className="text-sm">{perk.name}</span>
+                            </div>
+                            <div className="text-right">
+                              <span className="font-mono text-sm">{data.count}</span>
+                              <span className="text-xs text-text-secondary ml-2">(${data.revenue?.toFixed(2)})</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Pack Purchases */}
+                  <div>
+                    <h4 className="text-xs text-text-secondary mb-2 uppercase">Pack Purchases</h4>
+                    <div className="space-y-2">
+                      {[
+                        { key: 'starter_pack', name: 'Starter Pack' },
+                        { key: 'pro_pack', name: 'Pro Pack' },
+                      ].map(pack => {
+                        const data = perkAnalytics.pack_purchases?.[pack.key] || { count: 0, revenue: 0 };
+                        return (
+                          <div key={pack.key} className="flex items-center justify-between p-2 bg-background border border-white/10">
+                            <div className="flex items-center gap-2">
+                              <Package size={16} className="text-neutral" />
+                              <span className="text-sm">{pack.name}</span>
+                            </div>
+                            <div className="text-right">
+                              <span className="font-mono text-sm">{data.count}</span>
+                              <span className="text-xs text-text-secondary ml-2">(${data.revenue?.toFixed(2)})</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Recent Games */}
             <div className="tactical-panel p-4 mt-6">
