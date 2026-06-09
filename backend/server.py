@@ -1462,6 +1462,91 @@ async def stripe_webhook(request: Request):
         logger.error(f"Webhook error: {e}")
         return {"status": "error"}
 
+# ============== ADMIN PAYMENT ANALYTICS ==============
+
+@api_router.get("/admin/payments/transactions")
+async def get_admin_transactions(user: dict = Depends(require_admin)):
+    """Get all payment transactions with user details for admin"""
+    # Get all transactions
+    transactions = await db.payment_transactions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    
+    # Get user details for each transaction
+    user_ids = list(set(tx.get("user_id") for tx in transactions if tx.get("user_id")))
+    users = await db.users.find({"id": {"$in": user_ids}}, {"_id": 0, "id": 1, "email": 1, "callsign": 1}).to_list(500)
+    user_map = {u["id"]: u for u in users}
+    
+    # Enrich transactions with user info
+    enriched = []
+    for tx in transactions:
+        user_info = user_map.get(tx.get("user_id"), {})
+        enriched.append({
+            **tx,
+            "user_email": user_info.get("email"),
+            "user_callsign": user_info.get("callsign")
+        })
+    
+    # Calculate summary
+    total_count = len(transactions)
+    paid_transactions = [tx for tx in transactions if tx.get("status") == "paid"]
+    pending_transactions = [tx for tx in transactions if tx.get("status") == "pending"]
+    total_revenue = sum(tx.get("amount", 0) for tx in paid_transactions)
+    avg_order = total_revenue / len(paid_transactions) if paid_transactions else 0
+    
+    return {
+        "transactions": enriched,
+        "summary": {
+            "total_count": total_count,
+            "paid_count": len(paid_transactions),
+            "pending_count": len(pending_transactions),
+            "total_revenue": total_revenue,
+            "avg_order": avg_order
+        }
+    }
+
+@api_router.get("/admin/payments/summary")
+async def get_payment_summary(user: dict = Depends(require_admin)):
+    """Get payment summary statistics"""
+    # Revenue by day (last 30 days)
+    thirty_days_ago = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    
+    paid_transactions = await db.payment_transactions.find({
+        "status": "paid",
+        "paid_at": {"$gte": thirty_days_ago}
+    }, {"_id": 0}).to_list(1000)
+    
+    # Group by day
+    daily_revenue = {}
+    for tx in paid_transactions:
+        day = tx.get("paid_at", tx.get("created_at", ""))[:10]
+        if day:
+            daily_revenue[day] = daily_revenue.get(day, 0) + tx.get("amount", 0)
+    
+    # Revenue by item type
+    revenue_by_item = {}
+    for tx in paid_transactions:
+        item = tx.get("perk_type") or tx.get("pack_type") or "unknown"
+        revenue_by_item[item] = revenue_by_item.get(item, 0) + tx.get("amount", 0)
+    
+    # Top buyers
+    buyer_totals = {}
+    for tx in paid_transactions:
+        uid = tx.get("user_id")
+        if uid:
+            buyer_totals[uid] = buyer_totals.get(uid, 0) + tx.get("amount", 0)
+    
+    top_buyer_ids = sorted(buyer_totals.keys(), key=lambda x: buyer_totals[x], reverse=True)[:10]
+    top_buyers = []
+    if top_buyer_ids:
+        users = await db.users.find({"id": {"$in": top_buyer_ids}}, {"_id": 0, "id": 1, "callsign": 1}).to_list(10)
+        user_map = {u["id"]: u.get("callsign", "Unknown") for u in users}
+        top_buyers = [{"user_id": uid, "callsign": user_map.get(uid, "Unknown"), "total": buyer_totals[uid]} for uid in top_buyer_ids]
+    
+    return {
+        "daily_revenue": daily_revenue,
+        "revenue_by_item": revenue_by_item,
+        "top_buyers": top_buyers
+    }
+
 # Include router
 app.include_router(api_router)
 

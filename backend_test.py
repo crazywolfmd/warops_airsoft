@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 
 class PaymentSystemTester:
-    def __init__(self, base_url="https://airsoft-ops-2.preview.emergentagent.com"):
+    def __init__(self, base_url="https://warops-tactical.preview.emergentagent.com"):
         self.base_url = base_url
         self.token = None
         self.user_id = None
